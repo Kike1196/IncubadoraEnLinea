@@ -29,6 +29,7 @@ from app.models import (
     Solicitud,
     Innovacion,
     RegistroInicial,
+    RegistroInicialAnexo,
 )
 from app.schemas.portal import RegistrationInput, AttendanceInput
 from app.schemas.validation import validation_errors
@@ -84,7 +85,7 @@ def state(db: Session = Depends(get_db), user: Usuario = Depends(get_current_use
     members = db.scalars(select(IntegranteProyecto).where(IntegranteProyecto.proyecto_id.in_(pids))).all()
     documents = db.scalars(select(Documento).options(defer(Documento.contenido)).where(Documento.proyecto_id.in_(pids))).all()
     # Solo incluir metadatos; los archivos se descargan con autorización independiente.
-    file_ids = set(db.scalars(select(Documento.id).where(Documento.proyecto_id.in_(pids), or_(Documento.contenido.is_not(None), Documento.clave_archivo.startswith("expedientes/")))).all())
+    file_ids = set(db.scalars(select(Documento.id).where(Documento.proyecto_id.in_(pids), Documento.contenido.is_not(None))).all())
     users_query = select(Usuario)
     visible = {user.id, *(p.usuario_id for p in projects), *(m.usuario_id for m in members)}
     if not admin(user):
@@ -129,7 +130,26 @@ def state(db: Session = Depends(get_db), user: Usuario = Depends(get_current_use
     booked = set(db.scalars(select(Tutoria.slot).where(Tutoria.estatus == "Confirmada")))
     for slot in result["slots"]:
         slot["reservado"] = UUID(slot["id"]) in booked
-    result["initialRegistrations"] = [{**r, "archivos": {key: {"name": item["name"]} for key, item in r["archivos"].items()}} for r in result["initialRegistrations"]]
+    registration_ids = [UUID(item["id"]) for item in result["initialRegistrations"]]
+    annexes = db.scalars(select(RegistroInicialAnexo).where(RegistroInicialAnexo.registro_id.in_(registration_ids))) if registration_ids else []
+    files_by_registration = {}
+    for annex in annexes:
+        files_by_registration.setdefault(str(annex.registro_id), {})[annex.requisito] = {
+            "id": str(annex.id), "name": annex.nombre, "tipo": annex.tipo,
+            "size": annex.tamano, "created_at": annex.creado_en.isoformat(),
+            "available": True,
+        }
+    registrations = []
+    for registration in result["initialRegistrations"]:
+        legacy = {
+            key: {"name": item.get("name", ""), "available": "data" in item}
+            for key, item in registration["archivos"].items()
+        }
+        registrations.append({
+            **registration,
+            "archivos": {**legacy, **files_by_registration.get(registration["id"], {})},
+        })
+    result["initialRegistrations"] = registrations
     from app.models import EquipoInnovaTec
     team_links = {p: (t, v) for p, t, v in db.execute(select(EquipoInnovaTec.innovacion_id, EquipoInnovaTec.id, EquipoInnovaTec.version).where(EquipoInnovaTec.innovacion_id.in_([UUID(r['id']) for r in result['innovation']])))}
     result["innovation"] = [{**r["datos"], "id": r["id"], "user": r["user"], "equipo_id": str(team_links[UUID(r['id'])][0]) if UUID(r['id']) in team_links else None, "equipo_version": team_links[UUID(r['id'])][1] if UUID(r['id']) in team_links else None} for r in result["innovation"]]
@@ -257,9 +277,7 @@ def event_certificate(key: UUID, db: Session = Depends(get_db), user: Usuario = 
 def document(key: UUID, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
     doc = record(db, Documento, key)
     project_access(db, user, doc.proyecto_id)
-    if doc.contenido is None and not doc.clave_archivo.startswith("expedientes/"):
-        fail("Este registro de ejemplo no tiene archivo adjunto.", 404)
-    return download_response(read_bytes(doc.bucket, doc.clave_archivo, doc.contenido), doc.tipo, doc.nombre)
+    return download_response(read_bytes(doc), doc.tipo, doc.nombre)
 
 
 
@@ -268,11 +286,19 @@ def registration_file(key: UUID, file_key: str, db: Session = Depends(get_db), u
     row = record(db, RegistroInicial, key)
     if row.user != user.id and not admin(user):
         fail("No tienes acceso al registro.", 403)
-    item = row.archivos.get(file_key)
-    if not item:
-        fail("Anexo no encontrado.", 404)
-    content = base64.b64decode(item["data"]) if "data" in item else read_bytes(item["bucket"], item["key"])
-    return download_response(content, item["tipo"], item["name"])
+    item = db.scalar(select(RegistroInicialAnexo).where(
+        RegistroInicialAnexo.registro_id == key,
+        RegistroInicialAnexo.requisito == file_key,
+    ))
+    if item:
+        return download_response(read_bytes(item), item.tipo, item.nombre)
+    legacy = (row.archivos or {}).get(file_key)
+    if legacy and "data" in legacy:
+        content = base64.b64decode(legacy["data"].split(",")[-1], validate=True)
+        return download_response(content, legacy["tipo"], legacy["name"])
+    if legacy:
+        fail("El anexo histórico requiere importarse a PostgreSQL antes de descargarlo.", 410)
+    fail("Anexo no encontrado.", 404)
 
 
 @router.get("/initial-registrations/{key}/download")

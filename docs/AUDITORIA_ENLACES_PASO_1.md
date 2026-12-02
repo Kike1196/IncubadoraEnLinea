@@ -15,7 +15,7 @@ La inspección cubrió rutas React, navegación por actor, componentes, CSS, DTO
 - Frontend: JavaScript/JSX, React 18, React Router 6, Vite 5, Axios, Tailwind 3 y CSS convencional; npm con lockfile. Sin TypeScript.
 - Backend: Python 3.11, FastAPI 0.116.2, Pydantic 2.9.2, SQLAlchemy 2.0.35, Alembic 1.13.3; pip/requirements.txt. PostgreSQL 15. ReportLab, WeasyPrint y Pillow ya disponibles.
 - Autenticación: JWT Bearer en localStorage; bcrypt y `auth_version`. El servidor obtiene identidad y rol desde la BD. Roles técnicos: `admin`, `estudiante`, `externo`; etiquetas: Coordinador, Emprendedor, Externo.
-- Producción existente: Docker linux/amd64, ECS/Fargate Express Gateway, ECR, RDS PostgreSQL privado, S3 privado, Secrets Manager y HTTPS; frontend y `/api` en el mismo origen. No se consultó ni modificó AWS para este Paso 1.
+- Despliegue objetivo/actual documentado: Render con Docker, Neon PostgreSQL y HTTPS; frontend y `/api` en el mismo origen. Los archivos nuevos usan PostgreSQL `LargeBinary`.
 
 ```mermaid
 flowchart LR
@@ -25,7 +25,7 @@ flowchart LR
   V --> P[Identidad, rol, propiedad y transiciones]
   P --> S[Servicios y mutaciones existentes]
   S --> DB[(SQLAlchemy / PostgreSQL)]
-  S --> F[S3 privado / almacenamiento local de desarrollo]
+  S --> F[PostgreSQL LargeBinary]
 ```
 
 Puntos de entrada: `frontend/src/App.jsx`, `frontend/src/shared/api/client.js`, `frontend/src/shared/portal/PortalContext.jsx`, `backend/app/main.py`, `backend/app/production.py`. La API del portal utiliza `/portal/state` y `PUT /portal/{collection}/{UUID}` con esquemas y handlers por colección, además de operaciones específicas de documentos, asistencia, integrantes y revisiones. No deben sustituirse por una API nueva.
@@ -278,7 +278,7 @@ Deuda existente a reportar sin cambios en Paso 1: enlace externo realmente inter
 | Migración/fase | Adiciones propuestas y reutilización | Reversión segura |
 | --- | --- | --- |
 | B1 Base InnovaTec | Convocatoria, versión/manual/archivos/fechas/requisitos; ficha de equipo 1:1 con Innovacion, integrantes, estado operativo/historial. Nombre/descr./propuesta originales siguen en Innovacion | Desactivar vistas nuevas y volver a imagen anterior; tablas quedan. Downgrade solo vacío; JSON legacy intacto |
-| B2 Operación InnovaTec | Documentación por equipo usando validación/storage actuales; agenda/resultados/logística/checklist; diplomas por participante/asesor. Pláticas referencian Evento e Inscripcion, sin duplicar asistentes/eventos | Revertir app; tablas nuevas conservadas; no borrar objetos S3 o inscripciones existentes |
+| B2 Operación InnovaTec | Documentación por equipo usando validación/storage actuales; agenda/resultados/logística/checklist; diplomas por participante/asesor. Pláticas referencian Evento e Inscripcion, sin duplicar asistentes/eventos | Revertir app; tablas nuevas conservadas; inventariar y transferir antes los archivos externos históricos |
 | C1 Diagnóstico/servicios | Contacto/perfil complementario, diagnóstico 1:1 del registro/proyecto, necesidades; catálogo servicios/hitos y configuración; estado operativo complementario de proyecto, asignación asesor, referencia origen InnovaTec única | No modificar Proyecto.estatus ni RegistroInicial.datos antiguos. Retirar nueva lectura/escritura conservando tablas |
 | C2 Atención y seguimiento | Atenciones, evidencias, canalizaciones, hitos por proyecto, responsable/actividad/revisión obligatorios; vínculos opcionales a Avance/Tarea existentes; preferencias/inactividad/pausa/cierre/historial; próxima revisión derivada o persistida transaccionalmente | App legacy sigue usando Avance/Tarea/HistorialEstatus. Conservar nuevas bitácoras; downgrade vacío/exportado únicamente |
 | D Encuestas | Encuestas, versiones/preguntas/opciones, respuesta e ítems, identidad anónima limitada, unicidad de identificadas; restricciones de ventanas y respuestas por tipo | No revertir eliminando respuestas; exportar y conservar tablas. Referencia de diagnóstico no se inserta como respuesta |

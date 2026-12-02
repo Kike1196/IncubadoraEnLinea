@@ -122,6 +122,12 @@
 .modal::backdrop { background: var(--legacy-20182477); }
 .modal-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .modal-heading h2 { margin: 0; }
+.important-notification-list { display: grid; gap: 14px; max-height: 52vh; overflow-y: auto; margin: 18px 0; padding: 0; list-style: none; }
+.important-notification-item { display: grid; gap: 8px; border-left: 4px solid var(--wine); border-radius: 4px; background: var(--legacy-fbf8fa); padding: 14px 16px; }
+.important-notification-item p { margin: 0; }
+.important-notification-item small { color: var(--muted); }
+.important-notification-footer { display: flex; justify-content: flex-end; margin-top: 20px; }
+.notification-alert-error { margin-block: 0 16px; }
 .icon-button { border: 0; background: var(--legacy-f3f0f4); padding: 0 10px; font-size: 27px !important; border-radius: 5px; }
 .tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 26px; }
 .tabs button { padding: 13px 22px; border: 0; border-bottom: 3px solid transparent; color: var(--muted); background: none; font-size: 14px; white-space: nowrap; }

@@ -88,4 +88,4 @@ def advisor_document(key: UUID, document_id: UUID, db: Session = Depends(get_db)
         fail('El documento no pertenece al expediente asignado.', 403)
     from app.document_storage import read_bytes
     from app.modules.compartido.documents import download_response
-    return download_response(read_bytes(document.bucket, document.clave_archivo, document.contenido), document.tipo, document.nombre)
+    return download_response(read_bytes(document), document.tipo, document.nombre)

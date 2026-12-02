@@ -15,7 +15,7 @@ Fecha: 13 de octubre de 2026. Base: `main` (`5c1243d`). Esta revisión correspon
 | Seguimiento, progreso, estado y orientación | `shared/projects/Projects.jsx` | `/portal/projects/{id}`, `historial_estatus` |
 | Integrantes por correo | `shared/projects/Projects.jsx` | `/portal/projects/{id}/members`, `integrantes_proyecto` |
 | Avances y tareas | `shared/projects/Projects.jsx` | `/portal/milestones/{id}`, `/portal/tasks/{id}`, `avances`, `tareas` |
-| Subir/corregir/revisar documentos | `shared/projects/Documents.jsx` | `/portal/projects/{id}/documents`, `/portal/documents/{id}/review`, `documentos`, S3 privado |
+| Subir/corregir/revisar documentos | `shared/projects/Documents.jsx` | `/portal/projects/{id}/documents`, `/portal/documents/{id}/review`, `documentos`, PostgreSQL `LargeBinary` |
 | Solicitud externa y aprobación/rechazo | `shared/applications/Application.jsx` | `/portal/requests/{id}`, `solicitudes`, conversión a emprendedor y proyecto |
 | Crear/editar/desactivar eventos | `modules/coordinacion/EventManagement.jsx` | `/portal/events/{id}`, `EventInput`, `eventos` |
 | Tipos de evento | `modules/coordinacion/EventManagement.jsx` | `/portal/event-types`, `tipos_evento` |
@@ -24,10 +24,10 @@ Fecha: 13 de octubre de 2026. Base: `main` (`5c1243d`). Esta revisión correspon
 | Disponibilidad, reserva, cancelación y conclusión | `shared/tutoring/Tutoring.jsx` | `/portal/slots/{id}`, `/portal/appointments/{id}`, `horarios`, `tutorias` |
 | Propuestas Innovatec, borrador, envío y resolución | `modules/innovacion/Innovation.jsx` | `/portal/innovation/{id}`, `Innovacion.datos` |
 | Publicaciones, vigencia y checkboxes | `modules/coordinacion/Publications.jsx` | `/admin/publications`, `PublicationInput`, `publicaciones` |
-| Galerías, imágenes y texto alternativo | `shared/EditorialImages.jsx` | `/admin/media/...`, `imagenes_editoriales`, S3 privado |
+| Galerías, imágenes y texto alternativo | `shared/EditorialImages.jsx` | `/admin/media/...`, `imagenes_editoriales`, PostgreSQL `LargeBinary` |
 | Búsquedas, filtros, reportes y descargas | componentes de boletín, eventos, proyectos, usuarios y reportes | consultas autorizadas y exportación CSV; no nuevos campos persistentes |
 
-Se inspeccionaron todos los componentes React, routers, esquemas, modelos y migraciones existentes antes de las modificaciones. Los formularios usan `api/client.js`; FastAPI recibe JSON o multipart, valida con Pydantic, aplica permisos y reglas en los handlers, y guarda con SQLAlchemy. `get_db()` revierte transacciones fallidas; S3 elimina objetos no confirmados mediante el mecanismo existente. Producción sirve React y `/api` desde el mismo origen HTTPS.
+Se inspeccionaron todos los componentes React, routers, esquemas, modelos y migraciones existentes antes de las modificaciones. Los formularios usan `api/client.js`; FastAPI recibe JSON o multipart, valida con Pydantic, aplica permisos y reglas en los handlers, y guarda con SQLAlchemy. `get_db()` revierte transacciones fallidas; los bytes y metadatos se confirman o revierten juntos en PostgreSQL. Producción sirve React y `/api` desde el mismo origen HTTPS.
 
 ## Problemas encontrados
 
@@ -61,7 +61,7 @@ Se inspeccionaron todos los componentes React, routers, esquemas, modelos y migr
 - Estados y roles: literales existentes; booleanos exclusivamente `true`/`false`. IDs UUID y relaciones autorizadas comprobadas nuevamente en servidor.
 - Registro completo: las reglas por campo están en `registration_fields.json`: texto 300, textarea 5000, nombre del proyecto/especialidad 160; opciones del selector exactas; cantidades finitas no negativas ≤1e9; cantidades enteras salvo ingresos con hasta dos decimales; CP de cinco dígitos; socios 1–20. Los requisitos solo se exigen al enviar, conservando el borrador parcial. La revisión administrativa usa la misma definición y el número de socios del registro original.
 - Anexos del registro: 2 MiB cada uno y 20 MiB agregados, PDF/PNG/JPG; nombres sin rutas/control, contenido y dimensiones de imágenes comprobados. Documentos: 5 MiB, PDF/DOC/DOCX. Galerías: 8 MiB, cinco imágenes y normalización WebP existentes.
-- Los uploads se descargan como adjuntos autorizados; los archivos existentes en S3 conservan sus llaves y metadatos. No se confía en el MIME del navegador.
+- Los uploads se descargan como adjuntos autorizados; la migración de anexos iniciales preserva datos Base64 previos mediante `LargeBinary`. Las referencias históricas externas se conservan para inventario y requieren transferir sus bytes. No se confía en el MIME del navegador.
 
 ## Cambios de tipos
 
@@ -83,7 +83,7 @@ Migración Alembic `3a608b5c8533`, posterior a `295fe31b7422`:
 
 ## Cambios de seguridad
 
-Se mantienen consultas parametrizadas/ORM, permisos de rol y propiedad, transacciones con locks, unicidad de inscripciones, revisión de estados y S3 privado. React escapa el texto y el exportador CSV existente neutraliza fórmulas. La autenticación sigue siendo Bearer JWT: no se introdujeron cookies ni una nueva arquitectura. Los errores no devuelven contraseñas, archivos, SQL o stack traces. La revocación de contraseña/rol de coordinación no requiere almacenar JWTs en texto plano.
+Se mantienen consultas parametrizadas/ORM, permisos de rol y propiedad, transacciones con locks, unicidad de inscripciones y revisión de estados. React escapa el texto y el exportador CSV existente neutraliza fórmulas. La autenticación sigue siendo Bearer JWT: no se introdujeron cookies ni una nueva arquitectura. Los errores no devuelven contraseñas, archivos, SQL o stack traces. La revocación de contraseña/rol de coordinación no requiere almacenar JWTs en texto plano.
 
 Las actualizaciones de dependencias se justifican por los [avisos del parser multipart](https://github.com/Kludex/python-multipart/security/advisories/GHSA-pp6c-gr5w-3c5g), su [parser urlencoded](https://github.com/Kludex/python-multipart/security/advisories/GHSA-5rvq-cxj2-64vf), [spooling de Starlette](https://github.com/Kludex/starlette/security/advisories/GHSA-2c2j-9gv5-cj73) y las [correcciones JWT](https://github.com/mpdavis/python-jose/releases/tag/3.4.0). Los endpoints existentes usan JSON o multipart; se rechaza urlencoded antes del parsing para mitigar el [límite ignorado en Starlette 0.x](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq), sin forzar una actualización mayor de framework.
 

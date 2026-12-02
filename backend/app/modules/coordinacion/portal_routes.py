@@ -5,7 +5,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.auth.security import get_current_user
 from app.database import get_db
-from app.models import Usuario, Proyecto, TipoEvento, Solicitud, RegistroInicial
+from app.models import Usuario, Proyecto, TipoEvento, Solicitud, RegistroInicial, RegistroInicialAnexo
 from app.schemas.portal import RegistrationReviewInput, EventTypeInput
 from app.initial_registration import validate_data, merge_files
 from app.modules.compartido.services import fail, require_admin, record, registration_event
@@ -47,7 +47,10 @@ def review_registration(key: UUID, payload: RegistrationReviewInput,
             application.estatus = "Rechazada"
     if payload.estatus == "Aprobado":
         validate_data(row.datos, True)
-        merge_files(row.datos, row.archivos, {}, True)
+        annexes = db.scalars(select(RegistroInicialAnexo).where(RegistroInicialAnexo.registro_id == key))
+        files = dict(row.archivos or {})
+        files.update({item.requisito: {"name": item.nombre, "tipo": item.tipo, "size": item.tamano} for item in annexes})
+        merge_files(row.datos, files, {}, True)
     row.historial = [*(row.historial or []), registration_event(user, row.estatus, payload.estatus, comment)]
     row.estatus = payload.estatus
     row.observaciones = comment

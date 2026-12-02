@@ -68,9 +68,8 @@ esa opción, las reservas de eventos con costo quedan bloqueadas hasta integrar
 un proveedor de pagos. Los comprobantes de prueba no tienen validez fiscal.
 
 Los archivos reales se guardan en PostgreSQL y se descargan mediante la API con
-autorización por proyecto. Los metadatos antiguos de documentos demo sin archivo
-se conservan, pero no ofrecen una descarga inexistente. No hace falta configurar
-S3 para usar la aplicación local.
+autorización por proyecto. Los metadatos antiguos de documentos demo sin archivo se conservan, pero no
+ofrecen una descarga inexistente.
 
 Los roles disponibles son los tres implementados; se asignan desde **Usuarios**.
 El registro público solo crea emprendedores y externos. Crear coordinadores

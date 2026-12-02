@@ -1,6 +1,7 @@
 """Additive local InnovaTec workflow linked to existing proposals and events."""
 from sqlalchemy import Column, String, Integer, Boolean, Date, DateTime, JSON, ForeignKey, UniqueConstraint, CheckConstraint, LargeBinary, func, Index, text
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import deferred
 from app.database import Base
 from app.models.portal import Identified
 
@@ -25,7 +26,7 @@ class ArchivoConvocatoriaInnovaTec(Identified, Base):
     mime = Column(String(160), nullable=False)
     bucket = Column(String, nullable=False)
     clave = Column(String, nullable=False)
-    contenido = Column(LargeBinary, nullable=True)
+    contenido = deferred(Column(LargeBinary, nullable=True))
     vigente = Column(Boolean, nullable=False, default=True, server_default="true")
 
 
@@ -67,7 +68,7 @@ class DocumentoInnovaTec(Identified, Base):
     mime = Column(String(160), nullable=False)
     bucket = Column(String, nullable=False)
     clave = Column(String, nullable=False)
-    contenido = Column(LargeBinary, nullable=True)
+    contenido = deferred(Column(LargeBinary, nullable=True))
     estado = Column(String(20), nullable=False, default="recibido", server_default="recibido")
     comentarios = Column(String(3000), nullable=False, default="", server_default="")
     creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

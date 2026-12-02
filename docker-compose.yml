@@ -2,28 +2,40 @@ services:
   db:
     image: postgres:15
     environment:
-      POSTGRES_USER: incubadora_user
-      POSTGRES_PASSWORD: super_password
-      POSTGRES_DB: incubadora_db
+      POSTGRES_USER: ${LOCAL_DB_USER:-incubadora_user}
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
+      POSTGRES_DB: ${LOCAL_DB_NAME:-incubadora_db}
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U incubadora_user -d incubadora_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${LOCAL_DB_USER:-incubadora_user} -d ${LOCAL_DB_NAME:-incubadora_db}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   backend:
       build: ./backend
-      command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+      command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
       ports:
         - "8000:8000"
       environment:
-        - DATABASE_URL=postgresql://incubadora_user:super_password@db:5432/incubadora_db
-        - JWT_SECRET=clave_super_secreta_incubadora # <-- ESTO SALVA EL DÍA
-        - DEMO_PAYMENTS_ENABLED=true
+        DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+        JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+        DEMO_PAYMENTS_ENABLED: "true"
+      volumes:
+        - ./backend:/app:z
+      depends_on:
+        migrate:
+          condition: service_completed_successfully
+
+  migrate:
+      build: ./backend
+      command: ["alembic", "upgrade", "head"]
+      environment:
+        DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+        JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       volumes:
         - ./backend:/app:z
       depends_on:

@@ -3,7 +3,7 @@ import uuid
 
 from sqlalchemy import Column, DateTime, ForeignKey, String, Text, UniqueConstraint, LargeBinary, func, Boolean, JSON
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 
 from app.database import Base
 
@@ -24,7 +24,7 @@ class Documento(Base):
     __table_args__ = (UniqueConstraint("bucket", "clave_archivo", name="uq_documentos_objeto"),)
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    contenido = Column(LargeBinary, nullable=True)
+    contenido = deferred(Column(LargeBinary, nullable=True))
     proyecto_id = Column(UUID(as_uuid=True), ForeignKey("proyectos.id", ondelete="CASCADE"), nullable=False, index=True)
     subido_por_id = Column(UUID(as_uuid=True), ForeignKey("usuarios.id", ondelete="SET NULL"), nullable=True)
     nombre = Column(String, nullable=False)

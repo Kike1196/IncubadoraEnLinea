@@ -20,13 +20,8 @@ services:
       dockerfile: Dockerfile.production
     command: [python, production_start.py, migrate]
     environment: &app_environment
-      DB_HOST: db
-      DB_NAME: incubadora
-      DB_USER: incubadora
-      DB_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
-      DB_SSLMODE: disable
+      DATABASE_URL: postgresql://incubadora:${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}@db:5432/incubadora
       JWT_SECRET: ${LOCAL_JWT_SECRET:?Set LOCAL_JWT_SECRET}
-      DOCUMENT_STORAGE: local
       DEMO_PAYMENTS_ENABLED: "false"
     depends_on:
       db:

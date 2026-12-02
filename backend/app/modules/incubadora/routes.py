@@ -9,12 +9,13 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.auth.security import get_current_user
-from app.models import Usuario, RolUsuario, Proyecto, HistorialEstatus, RegistroInicial, EquipoInnovaTec, Avance, Tarea, Documento, ConfiguracionIncubadora, ServicioCatalogo, HitoCatalogo, DiagnosticoIncubadora, ExpedienteIncubadora, AtencionIncubadora, ProyectoHito, CanalizacionIncubadora
+from app.models import Usuario, RolUsuario, Proyecto, HistorialEstatus, RegistroInicial, EquipoInnovaTec, Avance, Tarea, TareaIncubadora, Documento, ConfiguracionIncubadora, ServicioCatalogo, HitoCatalogo, DiagnosticoIncubadora, ClasificacionIncubadora, ExpedienteIncubadora, AtencionIncubadora, ProyectoHito, CanalizacionIncubadora
 from app.schemas.incubadora import ConfiguracionInput, ServicioInput, HitoInput, DiagnosticoInput, RegistroProyectoInput, AtencionInput, EstadoInput, AsignacionInput, CumplimientoInput, CanalizacionInput
 from app.modules.compartido.services import admin, require_admin, fail, record, serialized, project_access, today
 from app.modules.innovacion.services import audit, check_version
 from app.modules.incubadora.services import next_review, inactive, expediente, diagnostic_for, evidence, responsible, diagnostic_view, last_movement, STATES
 from app.modules.incubadora.registration_pdf import build_diagnostic_pdf
+from app.modules.incubadora.workflow import _incomplete_steps, _notification, _ensure_route_rows, _route_for
 
 router = APIRouter(prefix='/portal/incubadora', tags=['Incubadora institucional'])
 public = APIRouter(prefix='/public/incubadora', tags=['Incubadora pública'])
@@ -30,7 +31,7 @@ def public_config(db: Session = Depends(get_db)):
 def config(db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
     require_admin(user)
     row = db.get(ConfiguracionIncubadora, 1)
-    return serialized(row) if row else {'version': 0, 'dias_inactividad': None, 'aviso_privacidad': '', 'aviso_aprobado': False}
+    return serialized(row) if row else {'version': 0, 'dias_inactividad': None, 'aviso_privacidad': '', 'aviso_aprobado': False, 'umbral_margen': 10, 'recuperacion_meses_max': 36}
 
 
 @router.put('/configuracion')
@@ -46,7 +47,9 @@ def save_config(payload: ConfiguracionInput, db: Session = Depends(get_db), user
     else:
         row = ConfiguracionIncubadora(id=1, version=0, historial=[])
         db.add(row)
-    previous = {key: getattr(row, key) for key in ('dias_inactividad', 'aviso_aprobado', 'aviso_privacidad')}
+    previous = {key: getattr(row, key) for key in ('dias_inactividad', 'aviso_aprobado', 'aviso_privacidad', 'umbral_margen', 'recuperacion_meses_max')}
+    if previous['umbral_margen'] is not None:
+        previous['umbral_margen'] = float(previous['umbral_margen'])
     for key, value in payload.model_dump(exclude={'version'}).items():
         setattr(row, key, value)
     audit(row, user, 'configuracion', anterior=previous)
@@ -170,6 +173,8 @@ def save_diagnostic(key: UUID, payload: DiagnosticoInput, db: Session = Depends(
     if project:
         folder = expediente(db, project, user, True)
         folder.ultimo_movimiento = today()
+        if folder.etapa == 'registrado':
+            folder.etapa = 'diagnostico'
         if folder.proxima_revision is None:
             folder.proxima_revision = next_review(today(), payload.frecuencia)
         audit(folder, user, 'diagnostico', diagnostico_id=str(row.id))
@@ -243,8 +248,8 @@ def dossier_view(db, project, user):
 @router.post('/proyectos/{key}/atenciones/{attention_id}')
 def save_attention(key: UUID, attention_id: UUID, payload: AtencionInput, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
     project = advisor_project(db, user, key)
-    if not admin(user) and (payload.tipo not in ('diagnostico', 'asesoria', 'seguimiento') or payload.responsable_id != user.id):
-        fail('El asesor registra diagnóstico, asesoría o seguimiento a su propio cargo.', 403)
+    if not admin(user) and (payload.tipo not in ('diagnostico', 'asesoria', 'seguimiento', 'canalizacion') or payload.responsable_id != user.id):
+        fail('El asesor registra atención, seguimiento o canalización a su propio cargo.', 403)
     folder = expediente(db, project, user, True)
     previous = db.get(AtencionIncubadora, attention_id)
     if previous:
@@ -257,6 +262,8 @@ def save_attention(key: UUID, attention_id: UUID, payload: AtencionInput, db: Se
     check_version(folder, payload.version)
     if payload.fecha > today():
         fail('La fecha de una atención realizada no puede ser futura.', 422)
+    if payload.tipo != 'cierre' and payload.fecha_revision <= today():
+        fail('La fecha de la siguiente revisión debe ser futura.', 422)
     if folder.estado in ('concluido', 'formalizado'):
         fail('Reabre el proyecto antes de registrar una atención.', 409)
     if folder.estado == 'pausado' and payload.tipo != 'recuperacion':
@@ -272,8 +279,31 @@ def save_attention(key: UUID, attention_id: UUID, payload: AtencionInput, db: Se
         fail('Selecciona un servicio activo.', 422)
     row = AtencionIncubadora(id=attention_id, proyecto_id=key, registrado_por=user.id, **payload.model_dump(exclude={'version'}))
     db.add(row)
+    if payload.tipo not in ('cierre', 'canalizacion'):
+        db.flush()
+        task = TareaIncubadora(
+            id=uuid4(),
+            proyecto_id=project.id,
+            atencion_id=row.id,
+            titulo=payload.siguiente_accion[:180],
+            descripcion=payload.siguiente_accion,
+            responsable_id=project.usuario_id,
+            fecha_objetivo=payload.fecha_revision,
+            evidencia_esperada=payload.evidencia_esperada,
+            obligatoria=True,
+            estado='pendiente',
+            creado_por=user.id,
+            version=0,
+            historial=[],
+        )
+        db.add(task)
+        audit(task, user, 'tarea_siguiente_accion', atencion_id=str(row.id))
+        _notification(db, project.usuario_id, key, 'tarea_asignada', f'Tarea asignada: {task.titulo}. Fecha objetivo: {task.fecha_objetivo}. Evidencia esperada: {task.evidencia_esperada}.', f'tarea-asignada:{task.id}')
     if payload.tipo == 'recuperacion':
         folder.estado, folder.motivo, folder.fecha_estado = 'activo', '', today()
+        if folder.etapa == 'pausado':
+            folder.etapa = folder.etapa_previa or 'diagnostico'
+            folder.etapa_previa = None
     folder.proxima_revision, folder.ultimo_movimiento = payload.fecha_revision, today()
     if folder.estado == 'activo' and payload.tipo != 'recuperacion':
         folder.estado = 'en_seguimiento'
@@ -296,9 +326,41 @@ def save_status(key: UUID, payload: EstadoInput, db: Session = Depends(get_db), 
         last = db.scalar(select(AtencionIncubadora.id).where(AtencionIncubadora.proyecto_id == key, AtencionIncubadora.tipo == 'cierre', AtencionIncubadora.fecha == payload.fecha).limit(1))
         if not last:
             fail('Registra primero una atención de cierre con actividad, responsable y revisión.', 409)
+    if payload.estado == 'concluido':
+        route_classification = db.scalar(select(ClasificacionIncubadora).where(ClasificacionIncubadora.proyecto_id == key))
+        if route_classification and route_classification.tipo_confirmado:
+            _ensure_route_rows(db, project, user)
+            missing = _incomplete_steps(db, project, (_route_for(route_classification), 'comun'))
+            if missing:
+                fail(f'Completa o justifica los pasos obligatorios antes de concluir: {", ".join(missing)}.', 409)
+        pending = db.scalar(select(func.count()).select_from(TareaIncubadora).where(TareaIncubadora.proyecto_id == key, TareaIncubadora.obligatoria.is_(True), TareaIncubadora.estado.not_in(('completada', 'cancelada')))) or 0
+        if pending and payload.motivo.strip() == '':
+            fail('Justifica el cierre administrativo con tareas obligatorias pendientes.', 422)
+        open_referral = db.scalar(select(CanalizacionIncubadora.id).where(CanalizacionIncubadora.proyecto_id == key, CanalizacionIncubadora.estado == 'abierta').limit(1))
+        if open_referral:
+            fail('Cierra o cancela las canalizaciones antes de concluir el proyecto.', 409)
+    if payload.estado == 'formalizado':
+        route_classification = db.scalar(select(ClasificacionIncubadora).where(ClasificacionIncubadora.proyecto_id == key))
+        if route_classification is None or route_classification.tipo_confirmado is None:
+            fail('Confirma la clasificación antes de formalizar.', 409)
+        _ensure_route_rows(db, project, user)
+        missing = _incomplete_steps(db, project, (_route_for(route_classification), 'comun'))
+        if missing:
+            fail(f'Completa o justifica los pasos obligatorios de formalización: {", ".join(missing)}.', 409)
     previous = row.estado
+    previous_stage = row.etapa
+    if payload.estado == 'pausado':
+        row.etapa_previa = row.etapa
+        row.etapa = 'pausado'
+    elif payload.estado == 'concluido':
+        row.etapa = 'concluido'
+    elif payload.estado == 'formalizado':
+        row.etapa = 'en_operacion'
+    elif payload.estado == 'activo' and row.etapa == 'pausado':
+        row.etapa = row.etapa_previa or 'diagnostico'
+        row.etapa_previa = None
     row.estado, row.motivo, row.fecha_estado, row.ultimo_movimiento = payload.estado, payload.motivo, payload.fecha, today()
-    audit(row, user, 'estado', anterior=previous, estado=payload.estado, motivo=payload.motivo)
+    audit(row, user, 'estado', anterior=previous, etapa_anterior=previous_stage, etapa=row.etapa, estado=payload.estado, motivo=payload.motivo)
     db.commit()
     return serialized(row)
 
@@ -346,33 +408,6 @@ def save_progress(key: UUID, hito_id: UUID, payload: CumplimientoInput, db: Sess
     audit(row, user, 'hito', anterior=before, estado=row.estado)
     folder.ultimo_movimiento = today()
     audit(folder, user, 'hito', hito_id=str(hito_id), estado=row.estado)
-    db.commit()
-    return serialized(row)
-
-
-@router.put('/proyectos/{key}/canalizaciones/{referral_id}')
-def save_referral(key: UUID, referral_id: UUID, payload: CanalizacionInput, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
-    require_admin(user)
-    project_access(db, user, key)
-    attention = record(db, AtencionIncubadora, payload.atencion_id)
-    if attention.proyecto_id != key or attention.tipo != 'canalizacion':
-        fail('Enlaza una atención de canalización del mismo proyecto.', 422)
-    if payload.fecha > today():
-        fail('La fecha de canalización realizada no puede ser futura.', 422)
-    evidence(db, key, payload)
-    row = db.scalar(select(CanalizacionIncubadora).where(CanalizacionIncubadora.id == referral_id).with_for_update())
-    if row:
-        if row.proyecto_id != key or row.atencion_id != payload.atencion_id:
-            fail('Conserva el origen de la canalización.', 409)
-        check_version(row, payload.version)
-    elif payload.version:
-        fail('La canalización no existe.', 404)
-    else:
-        row = CanalizacionIncubadora(id=referral_id, proyecto_id=key, version=0, historial=[])
-        db.add(row)
-    for field, value in payload.model_dump(exclude={'version'}).items():
-        setattr(row, field, value)
-    audit(row, user, 'canalizacion', resultado=payload.resultado)
     db.commit()
     return serialized(row)
 

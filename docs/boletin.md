@@ -1,10 +1,5 @@
 # Boletín público
 
-Publicado y verificado en AWS el 6 de octubre de 2026. La migración
-`295fe31b7422` está aplicada en RDS y el servicio utiliza la imagen
-`release-20261006-2323f2b`. La verificación HTTPS confirmó permisos,
-borradores ocultos, programación, caducidad, agenda pública y galerías.
-
 La portada da prioridad al boletín de noticias, convocatorias, avisos y próximos eventos. No enlaza a demostraciones y las rutas de vista previa no están habilitadas en la aplicación pública; únicamente se habilitan expresamente en las comprobaciones de interfaces.
 
 ## Gestión de contenido
@@ -43,17 +38,19 @@ limita sus dimensiones a 3200 píxeles conservando las proporciones.
 La portada y el catálogo de eventos muestran las galerías con un visor
 para ver los flyers completos. Los archivos PDF no forman parte de esta galería.
 
-AWS usa el bucket S3 privado y cifrado existente; los archivos se sirven por
+Las imágenes WebP se guardan como `LargeBinary` en PostgreSQL y se sirven por
 la API. Un borrador, una noticia vencida o un evento no vigente no expone
 imágenes en la ruta pública. Coordinación puede consultar sus borradores
 autenticándose; el portal autenticado conserva las imágenes de eventos.
-La eliminación retira el registro y solicita borrado lógico en S3; el
-versionado del bucket conserva versiones anteriores según su configuración.
-Cada imagen añade almacenamiento y peticiones S3 al uso existente, sin crear
-otro servicio. En desarrollo local los archivos se guardan en PostgreSQL.
+Eliminar una imagen elimina sus metadatos y bytes en la misma transacción.
 
-La migración `295fe31b7422` crea la tabla de galerías y depende de
-`184ed20a6311`; aplicarla antes de publicar el frontend actualizado.
+Las imágenes históricas que conserven solo una referencia externa deben
+inventariarse y transferirse a PostgreSQL antes de retirar ese almacenamiento.
+La aplicación nueva no recupera automáticamente esos bytes.
+
+La migración de galerías crea la tabla correspondiente y depende de
+`184ed20a6311`; aplica la cadena completa de Alembic antes de publicar el
+frontend actualizado.
 
 ## Contenido inicial del boletín
 
@@ -63,4 +60,7 @@ Esta sección es un boletín web; no envía correos ni ofrece una suscripción p
 
 ## Instalación
 
-Aplicar `alembic upgrade head` antes de servir el frontend actualizado. La migración depende de `073dc19b5210`. Los endpoints `/admin/publications` requieren una cuenta de coordinación; el endpoint público no requiere autenticación.
+Aplicar `alembic upgrade head` mediante el comando de migración separado antes
+de servir el frontend actualizado. Los endpoints `/admin/publications`
+requieren una cuenta de coordinación; el endpoint público no requiere
+autenticación.

@@ -6,3 +6,8 @@
 .incubation-text { white-space: pre-wrap; }
 .incubation-workspace .checkbox-label { align-items: flex-start; }
 .incubation-public article { padding-block: var(--space-3); border-bottom: 1px solid var(--color-border); }
+.route-steps { display: grid; gap: var(--space-3); }
+.workflow-step { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-medium); }
+.workflow-step summary { cursor: pointer; font-weight: 700; }
+.workflow-results { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.incubation-workspace .filters { align-items: end; }

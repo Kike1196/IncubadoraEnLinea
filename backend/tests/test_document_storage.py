@@ -1,84 +1,84 @@
-"""S3 contract and rollback tests without credentials or network calls."""
-import base64
-from io import BytesIO
-from unittest import TestCase
-from unittest.mock import patch
-import boto3
-from botocore.response import StreamingBody
-from botocore.stub import Stubber, ANY
+"""PostgreSQL LargeBinary storage, read, delete and transaction tests."""
+import unittest
+from uuid import uuid4
+
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import Session
+from sqlalchemy import Column, LargeBinary, select
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.inspection import inspect
+from sqlalchemy.orm import declarative_base, deferred, Session
+from sqlalchemy import create_engine
 
 from app.config import settings
-from app import document_storage as storage
-from app.initial_registration import merge_files
-from app.document_validation import validate_document
+from app.database_url import normalized_database_url
+from app.document_storage import delete_bytes, read_bytes, store_bytes
 
 
-class DocumentStorageTest(TestCase):
-    def setUp(self):
-        self.client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.stub = Stubber(self.client)
-        self.stub.activate()
-        self.addCleanup(self.stub.deactivate)
-        patcher = patch.object(storage, "s3_client", return_value=self.client)
-        patcher.start(); self.addCleanup(patcher.stop)
-        for name, value in (("document_storage", "s3"), ("aws_s3_bucket", "private-documents-test")):
-            setting = patch.object(settings, name, value)
-            setting.start(); self.addCleanup(setting.stop)
-        self.engine = create_engine("sqlite://")
-        self.addCleanup(self.engine.dispose)
+class DocumentStorageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        url = normalized_database_url(settings.database_url)
+        if url.host not in {"localhost", "127.0.0.1", "::1", "db"} or (url.host or "").endswith(".neon.tech"):
+            raise RuntimeError("Las pruebas de almacenamiento requieren un PostgreSQL local aislado.")
+        cls.engine = create_engine(url)
+        cls.Base = declarative_base()
+        cls.table_name = "test_binary_" + uuid4().hex
+        cls.Record = type("StorageTestRecord", (cls.Base,), {
+            "__tablename__": cls.table_name,
+            "id": Column(UUID(as_uuid=True), primary_key=True),
+            "contenido": deferred(Column(LargeBinary, nullable=True)),
+        })
+        cls.Base.metadata.create_all(cls.engine)
 
-    def expect_upload(self):
-        self.stub.add_response("put_object", {}, {"Bucket": "private-documents-test", "Key": ANY,
-            "Body": ANY, "ContentType": "application/pdf", "ServerSideEncryption": "AES256"})
+    @classmethod
+    def tearDownClass(cls):
+        cls.Base.metadata.drop_all(cls.engine)
+        cls.engine.dispose()
 
-    def test_upload_rollback_removes_uncommitted_object(self):
-        self.expect_upload()
+    def test_write_read_and_defer_binary_until_needed(self):
+        content = b"%PDF-1.4 PostgreSQL storage test"
+        key = uuid4()
         with Session(self.engine) as db:
-            db.execute(text("SELECT 1"))
-            item = storage.store_bytes(db, b"%PDF-test", "application/pdf", "projects/abc")
-            self.assertIsNone(item["content"])
-            self.assertTrue(item["key"].startswith("expedientes/projects/abc/"))
-            self.stub.add_response("delete_object", {}, {"Bucket": item["bucket"], "Key": item["key"]})
-            db.rollback()
-        self.stub.assert_no_pending_responses()
-
-    def test_commit_keeps_object_and_download_closes_body(self):
-        self.expect_upload()
-        with Session(self.engine) as db:
-            db.execute(text("SELECT 1"))
-            item = storage.store_bytes(db, b"%PDF-test", "application/pdf", "projects/abc")
+            row = self.Record(id=key)
+            store_bytes(db, row, content)
             db.commit()
-            self.assertNotIn("document_uploads", db.info)
-        stream = BytesIO(b"%PDF-test")
-        self.stub.add_response("get_object", {"Body": StreamingBody(stream, 9)}, {"Bucket": item["bucket"], "Key": item["key"]})
-        self.assertEqual(storage.read_bytes(item["bucket"], item["key"]), b"%PDF-test")
-        self.assertTrue(stream.closed)
-        self.stub.assert_no_pending_responses()
+        with Session(self.engine) as db:
+            row = db.scalar(select(self.Record).where(self.Record.id == key))
+            self.assertIn("contenido", inspect(row).unloaded)
+            self.assertEqual(read_bytes(row), content)
 
-    def test_missing_s3_key_and_missing_configuration(self):
-        self.stub.add_client_error("get_object", "NoSuchKey", http_status_code=404,
-                                   expected_params={"Bucket": "private-documents-test", "Key": "missing"})
-        with self.assertRaises(HTTPException) as missing:
-            storage.read_bytes("private-documents-test", "missing")
-        self.assertEqual(missing.exception.status_code, 404)
-        with patch.object(settings, "aws_s3_bucket", ""), Session(self.engine) as db:
-            with self.assertRaises(HTTPException) as config:
-                storage.store_bytes(db, b"test", "application/pdf", "test")
-            self.assertEqual(config.exception.status_code, 503)
+    def test_rollback_and_delete_are_transactional(self):
+        key = uuid4()
+        with Session(self.engine) as db:
+            store_bytes(db, self.Record(id=key), b"temporary")
+            db.rollback()
+        with Session(self.engine) as db:
+            self.assertIsNone(db.get(self.Record, key))
+            row = self.Record(id=key)
+            store_bytes(db, row, b"persistent")
+            db.commit()
+            delete_bytes(db, row)
+            db.rollback()
+        with Session(self.engine) as db:
+            row = db.get(self.Record, key)
+            self.assertEqual(read_bytes(row), b"persistent")
+            delete_bytes(db, row)
+            db.commit()
+        with Session(self.engine) as db:
+            self.assertIsNone(db.get(self.Record, key))
 
-    def test_s3_annex_metadata_survives_validation_and_total_limit(self):
-        item = {"name": "rfc.pdf", "bucket": "private-documents-test", "key": "expedientes/example", "size": 100, "tipo": "application/pdf"}
-        existing = {"principal.rfc": item}
-        self.assertEqual(merge_files({}, existing, {}), existing)
-        with self.assertRaises(HTTPException):
-            merge_files({}, {"principal.rfc": {**item, "size": 21 * 1024 * 1024}}, {})
-        changed = merge_files({}, existing, {"principal.rfc": {"name": "new.pdf", "data": base64.b64encode(b"%PDF-new").decode()}})
-        self.assertNotIn("key", changed["principal.rfc"])
+    def test_rejects_non_binary_or_empty_content(self):
+        with Session(self.engine) as db:
+            row = self.Record(id=uuid4())
+            for content in (None, "", b""):
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    store_bytes(db, row, content)
 
-    def test_rejects_disguised_archive_and_unsafe_filename(self):
-        for name, content in (("fake.docx", b"PK fake"), ("../plan.pdf", b"%PDF-test"), ("plan.pdf\r\n", b"%PDF-test")):
-            with self.assertRaises(HTTPException):
-                validate_document(name, content)
+    def test_external_legacy_reference_without_bytes_returns_gone(self):
+        class LegacyRecord:
+            contenido = None
+            bucket = "legacy-storage"
+
+        with self.assertRaises(HTTPException) as error:
+            read_bytes(LegacyRecord())
+        self.assertEqual(error.exception.status_code, 410)

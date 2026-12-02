@@ -1,26 +1,23 @@
 from datetime import datetime
 from io import BytesIO
-import logging
 import warnings
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
-from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Publication, Evento, EditorialImage, RolUsuario
 from app.auth.security import require_role, get_current_user
-from app.document_storage import store_bytes, read_bytes, s3_client
+from app.document_storage import store_bytes, read_bytes, delete_bytes
 from app.schemas.validation import valid_text
 
 router = APIRouter(tags=['imagenes'])
 admin = Depends(require_role(RolUsuario.admin))
 Kind = Literal['publication', 'event']
 LIMIT = 8 * 1024 * 1024
-logger = logging.getLogger(__name__)
 
 
 def metadata(image):
@@ -98,9 +95,10 @@ def upload(kind: Kind, key: UUID, file: UploadFile = File(...), alt: str = Form(
     column = EditorialImage.publicacion_id if kind == 'publication' else EditorialImage.evento_id
     if db.scalar(select(func.count()).select_from(EditorialImage).where(column == key)) >= 5:
         raise HTTPException(409, 'Puedes agregar hasta cinco imágenes. Retira una antes de continuar.')
-    stored = store_bytes(db, content, 'image/webp', f'editorial/{kind}/{key}')
-    item = EditorialImage(**{column.key: key}, alt=description, media_type='image/webp', bucket=stored['bucket'], clave_archivo=stored['key'], contenido=stored['content'])
-    db.add(item)
+    item = EditorialImage(id=uuid4(), **{column.key: key}, alt=description,
+                          media_type='image/webp', bucket='postgresql', clave_archivo='')
+    item.clave_archivo = str(item.id)
+    store_bytes(db, item, content)
     db.commit()
     db.refresh(item)
     return metadata(item)
@@ -114,7 +112,7 @@ def image_record(db, key):
 
 
 def response(item):
-    return Response(read_bytes(item.bucket, item.clave_archivo, item.contenido), media_type=item.media_type, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+    return Response(read_bytes(item), media_type=item.media_type, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
 @router.get('/public/media/{key}')
@@ -137,12 +135,6 @@ def protected_image(key: UUID, db: Session = Depends(get_db), user=Depends(get_c
 @router.delete('/admin/media/{key}', dependencies=[admin])
 def remove(key: UUID, db: Session = Depends(get_db)):
     item = image_record(db, key)
-    bucket, storage_key = item.bucket, item.clave_archivo
-    db.delete(item)
+    delete_bytes(db, item)
     db.commit()
-    if bucket != 'postgres-local':
-        try:
-            s3_client().delete_object(Bucket=bucket, Key=storage_key)
-        except (BotoCoreError, ClientError):
-            logger.error('Could not remove retired editorial object: bucket=%s key=%s', bucket, storage_key)
     return {'removed': True}

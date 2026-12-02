@@ -17,7 +17,7 @@ if (-not (Test-Path -LiteralPath $configPath)) {
     try {
         $bytes = New-Object byte[] 48
         $rng.GetBytes($bytes)
-        $dbPassword = [Convert]::ToBase64String($bytes)
+        $dbPassword = [Convert]::ToHexString($bytes).ToLowerInvariant()
         $rng.GetBytes($bytes)
         $jwtSecret = [Convert]::ToBase64String($bytes)
         [IO.File]::WriteAllText($configPath, "LOCAL_DB_PASSWORD=$dbPassword`nLOCAL_JWT_SECRET=$jwtSecret`n", [Text.UTF8Encoding]::new($false))

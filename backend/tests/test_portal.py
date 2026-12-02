@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
-from sqlalchemy import create_engine, text, select
+from sqlalchemy import create_engine, text, select, func
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from app.auth.security import hash_password
@@ -26,6 +26,11 @@ from app.models import Usuario, RolUsuario
 
 
 class PortalTest(unittest.TestCase):
+    def test_health_checks_postgresql(self):
+        with urlopen(self.base + "/health", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read()), {"status": "ok"})
+
     def test_difusion_permissions_versions_visibility_and_manual_sends(self):
         person = self.create_user('outreach_student')
         student = self.login('outreach_student@example.com')
@@ -187,6 +192,14 @@ class PortalTest(unittest.TestCase):
             db.add_all([project, foreign]); db.flush()
             db.add(ExpedienteIncubadora(proyecto_id=project.id, asesor_id=UUID(advisor['id']), estado='activo', ultimo_movimiento=date.today(), version=1, historial=[]))
             db.commit(); assigned_id, foreign_id = str(project.id), str(foreign.id)
+        advisor_dashboard = self.request('GET', '/portal/incubadora/dashboard?vista=todos', token=token)
+        self.assertEqual([item['proyecto_id'] for item in advisor_dashboard['items']], [assigned_id])
+        self.request('PUT', f'/portal/incubadora/proyectos/{assigned_id}/etapa', {
+            'version': 1, 'etapa': 'diagnostico', 'motivo': 'Inicio de atención del asesor.',
+        }, token)
+        self.request('PUT', f'/portal/incubadora/proyectos/{foreign_id}/etapa', {
+            'version': 0, 'etapa': 'diagnostico', 'motivo': 'Intento fuera de asignación.',
+        }, token, status=403)
         owner_token = self.login('f_owner@example.com')
         document = self.upload_document(assigned_id, owner_token)['id']
         foreign_document = self.upload_document(foreign_id, self.login('f_stranger@example.com'))['id']
@@ -197,7 +210,7 @@ class PortalTest(unittest.TestCase):
         self.request('GET', f'/portal/gobierno/expedientes/{foreign_id}', token=token, status=403)
         self.request('GET', f'/portal/incubadora/proyectos/{assigned_id}', token=token, status=403)
         folder = self.request('GET', f'/portal/gobierno/expedientes/{assigned_id}', token=token)
-        payload = {'version': folder['expediente']['version'], 'fecha': str(date.today() - timedelta(days=1)), 'tipo': 'asesoria', 'actividad': 'Atención sintética', 'responsable_id': advisor['id'], 'fecha_revision': str(date.today() + timedelta(days=5)), 'siguiente_accion': 'Validación sintética'}
+        payload = {'version': folder['expediente']['version'], 'fecha': str(date.today() - timedelta(days=1)), 'tipo': 'asesoria', 'actividad': 'Atención sintética', 'responsable_id': advisor['id'], 'fecha_revision': str(date.today() + timedelta(days=5)), 'siguiente_accion': 'Validación sintética', 'evidencia_esperada': 'Resultado de validación'}
         key = str(uuid4())
         self.request('POST', f'/portal/incubadora/proyectos/{assigned_id}/atenciones/{key}', payload, token)
         self.request('POST', f'/portal/incubadora/proyectos/{foreign_id}/atenciones/{uuid4()}', payload, token, status=403)
@@ -253,7 +266,7 @@ class PortalTest(unittest.TestCase):
             connection.execute(text(f'CREATE DATABASE "{cls.name}"'))
         cls.addClassCleanup(cls.drop_database)
         cls.url = make_url(settings.database_url).set(database=cls.name)
-        cls.env = dict(os.environ, DATABASE_URL=cls.url.render_as_string(hide_password=False), DEMO_PAYMENTS_ENABLED="true", DOCUMENT_STORAGE="local")
+        cls.env = dict(os.environ, DATABASE_URL=cls.url.render_as_string(hide_password=False), DEMO_PAYMENTS_ENABLED="true")
         subprocess.run(["alembic", "upgrade", "head"], env=cls.env, check=True, capture_output=True)
         engine = create_engine(cls.url)
         with Session(engine) as db:
@@ -382,6 +395,89 @@ class PortalTest(unittest.TestCase):
         self.assertNotIn("contenido", new)
         self.assertEqual(self.request("GET", download, token=token, binary=True), b"%PDF-1.4 document")
         self.assertEqual(self.request("GET", "/portal/state", token=intruder)["data"]["documents"], [])
+
+    def test_initial_annexes_are_normalized_and_transactional(self):
+        from app.models import RegistroInicialAnexo
+        self.create_user("annex_owner")
+        self.create_user("annex_intruder")
+        token = self.login("annex_owner@example.com")
+        intruder = self.login("annex_intruder@example.com")
+        coordinator = self.login("admin@example.com")
+        key = str(uuid4())
+        first = b"%PDF-1.4 first annex"
+        second = b"%PDF-1.4 replacement annex"
+
+        def encoded(content):
+            return "data:application/pdf;base64," + base64.b64encode(content).decode("ascii")
+
+        path = f"/portal/initialRegistrations/{key}"
+        self.request("PUT", path, {
+            "datos": {"identificacion.numero_solicitantes": "1"},
+            "archivos": {"principal.rfc": {"name": "rfc.pdf", "data": encoded(first)}},
+        }, token)
+        registration = next(row for row in self.request(
+            "GET", "/portal/state", token=token
+        )["data"]["initialRegistrations"] if row["id"] == key)
+        metadata = registration["archivos"]["principal.rfc"]
+        self.assertTrue(metadata["available"])
+        self.assertEqual(metadata["size"], len(first))
+        self.assertNotIn("data", json.dumps(registration))
+        self.assertEqual(self.request(
+            "GET", f"/portal/initial-registrations/{key}/files/principal.rfc",
+            token=token, binary=True,
+        ), first)
+        self.request("GET", f"/portal/initial-registrations/{key}/files/principal.rfc", token=intruder, status=403)
+        self.assertEqual(self.request(
+            "GET", f"/portal/initial-registrations/{key}/files/principal.rfc",
+            token=coordinator, binary=True,
+        ), first)
+
+        engine = create_engine(self.url)
+        with Session(engine) as db:
+            original_id = db.scalar(select(RegistroInicialAnexo.id).where(
+                RegistroInicialAnexo.registro_id == UUID(key)
+            ))
+        engine.dispose()
+        self.request("PUT", path, {"datos": {"identificacion.numero_solicitantes": "1"}}, token)
+        self.assertEqual(self.request(
+            "GET", f"/portal/initial-registrations/{key}/files/principal.rfc",
+            token=token, binary=True,
+        ), first)
+        self.request("PUT", path, {
+            "datos": {"identificacion.numero_solicitantes": "1"},
+            "archivos": {"principal.rfc": {"name": "rfc.pdf", "data": encoded(second)}},
+        }, token)
+        engine = create_engine(self.url)
+        with Session(engine) as db:
+            replacement_id = db.scalar(select(RegistroInicialAnexo.id).where(
+                RegistroInicialAnexo.registro_id == UUID(key)
+            ))
+        engine.dispose()
+        self.assertNotEqual(original_id, replacement_id)
+        self.assertEqual(self.request(
+            "GET", f"/portal/initial-registrations/{key}/files/principal.rfc",
+            token=token, binary=True,
+        ), second)
+
+        self.request("PUT", path, {
+            "datos": {"identificacion.numero_solicitantes": "1"},
+            "archivos": {"unknown.requirement": {"name": "bad.pdf", "data": encoded(first)}},
+        }, token, status=422)
+        self.assertEqual(self.request(
+            "GET", f"/portal/initial-registrations/{key}/files/principal.rfc",
+            token=token, binary=True,
+        ), second)
+        self.request("PUT", path, {
+            "datos": {"identificacion.numero_solicitantes": "1"},
+            "archivos": {"principal.rfc": None},
+        }, token)
+        self.request("GET", f"/portal/initial-registrations/{key}/files/principal.rfc", token=token, status=404)
+        engine = create_engine(self.url)
+        with Session(engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(RegistroInicialAnexo).where(
+                RegistroInicialAnexo.registro_id == UUID(key)
+            )), 0)
+        engine.dispose()
 
     def test_innovatec_equipment_documents_states_and_referral(self):
         from app.modules.compartido.services import today
@@ -539,6 +635,10 @@ class PortalTest(unittest.TestCase):
         self.request('PUT', '/portal/incubadora/configuracion', {**settings, 'aviso_aprobado': 'false'}, coordinator, status=422)
         config = self.request('PUT', '/portal/incubadora/configuracion', settings, coordinator)
         self.request('PUT', '/portal/incubadora/configuracion', settings, coordinator, status=409)
+        config = self.request('PUT', '/portal/incubadora/configuracion', {
+            **settings, 'version': config['version'], 'dias_inactividad': 16,
+        }, coordinator)
+        self.assertEqual(config['dias_inactividad'], 16)
         proposal = self.request('POST', '/portal/incubadora/catalogo/propuesta', {}, coordinator)
         repeated = self.request('POST', '/portal/incubadora/catalogo/propuesta', {}, coordinator)
         self.assertEqual(len(proposal['servicios']), 12)
@@ -559,7 +659,7 @@ class PortalTest(unittest.TestCase):
         folder = self.request('GET', root, token=token)
         self.assertEqual(folder['expediente']['proxima_revision'], (day + timedelta(days=15)).isoformat())
         version = folder['expediente']['version']
-        attention = {'version': version, 'fecha': day.isoformat(), 'tipo': 'seguimiento', 'servicio_id': proposal['servicios'][0]['id'], 'actividad': 'Validar necesidades del cliente', 'responsable_id': owner['id'], 'fecha_revision': (day + timedelta(days=7)).isoformat()}
+        attention = {'version': version, 'fecha': day.isoformat(), 'tipo': 'seguimiento', 'servicio_id': proposal['servicios'][0]['id'], 'actividad': 'Validar necesidades del cliente', 'responsable_id': owner['id'], 'fecha_revision': (day + timedelta(days=7)).isoformat(), 'siguiente_accion': 'Entregar resultados de entrevistas', 'evidencia_esperada': 'Resumen de entrevistas con clientes'}
         endpoint = root + '/atenciones/' + str(uuid4())
         self.request('POST', endpoint, attention, token, status=403)
         for field in ('actividad', 'responsable_id', 'fecha_revision'):
@@ -605,9 +705,243 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(results[0]['id'], results[1]['id'])
         self.assertEqual(results[0]['proyecto_id'], public_id)
         self.assertEqual(self.request('GET', f'/portal/incubadora/proyectos/{public_id}', token=token)['proyecto']['estatus'], 'En revisión')
-        self.request('POST', root + '/atenciones/' + str(uuid4()), {**attention, 'version': folder['expediente']['version'], 'fecha': (day - timedelta(days=20)).isoformat(), 'fecha_revision': (day - timedelta(days=5)).isoformat()}, coordinator)
+        from app.models import ExpedienteIncubadora
+        engine = create_engine(self.url)
+        with Session(engine) as db:
+            expediente = db.scalar(select(ExpedienteIncubadora).where(ExpedienteIncubadora.proyecto_id == UUID(project_id)))
+            expediente.proxima_revision = day - timedelta(days=5)
+            db.commit()
+        engine.dispose()
         overdue = self.request('GET', '/portal/incubadora/seguimientos?vista=vencidos', token=coordinator)
         self.assertTrue(any(row['proyecto_id'] == project_id for row in overdue['items']))
+
+    def test_ruta_emprendedora_economia_etapas_tareas_y_permisos(self):
+        from app.modules.compartido.services import today
+        day = today()
+        owner = self.create_user('route_owner')
+        outsider = self.create_user('route_outsider')
+        token = self.login('route_owner@example.com')
+        other = self.login('route_outsider@example.com')
+        coordinator = self.login('admin@example.com')
+        project_id = str(uuid4())
+        project = {
+            'nombre': 'Proyecto de ruta temporal',
+            'descripcion': 'Descripción de validación técnica.',
+            'producto_servicio': 'Servicio de prueba',
+            'fecha': day.isoformat(),
+        }
+        registration_id = self.initial_form(token, project)
+        self.request('PUT', f'/portal/projects/{project_id}', {**project, 'registro_id': registration_id}, token)
+        root = f'/portal/incubadora/proyectos/{project_id}'
+
+        self.request('GET', f'{root}/calculadora', token=other, status=403)
+        calculation = {
+            'version': 0,
+            'inversion_inicial': 12000,
+            'costos_fijos': 3000,
+            'costo_variable_unitario': 20,
+            'precio_venta': 50,
+            'unidades_estimadas': 200,
+            'observaciones': 'Supuestos iniciales de prueba',
+        }
+        self.request('POST', f'{root}/calculadora', calculation, other, status=403)
+        result = self.request('POST', f'{root}/calculadora', calculation, token, status=201)
+        self.assertEqual(result['version'], 1)
+        self.assertEqual(result['utilidad_mensual'], 3000)
+        self.assertEqual(result['semaforo'], 'verde')
+        self.request('POST', f'{root}/calculadora', calculation, token, status=409)
+        yellow = self.request('POST', f'{root}/calculadora', {
+            **calculation, 'version': 1, 'costos_fijos': 5300,
+        }, token, status=201)
+        self.assertEqual(yellow['semaforo'], 'amarillo')
+        red = self.request('POST', f'{root}/calculadora', {
+            **calculation, 'version': 2, 'costos_fijos': 7000,
+        }, token, status=201)
+        self.assertEqual(red['semaforo'], 'rojo')
+
+        self.request('PUT', f'{root}/clasificacion', {
+            'version': 0, 'tipo_solicitado': 'no_seguro',
+        }, token, status=422)
+        proposal = self.request('PUT', f'{root}/clasificacion', {
+            'version': 0,
+            'tipo_solicitado': 'normal',
+            'respuesta_tecnologia': None,
+            'respuesta_prototipo': None,
+            'respuesta_propiedad_intelectual': None,
+        }, token)
+        coordinator_notices = self.request(
+            'GET', '/portal/incubadora/notificaciones?solo_no_leidas=true',
+            token=coordinator,
+        )['items']
+        self.assertTrue(any(
+            item['tipo'] == 'clasificacion_pendiente' and item['proyecto_id'] == project_id
+            for item in coordinator_notices
+        ))
+        self.request('PUT', f'{root}/clasificacion/revision', {
+            'version': proposal['version'], 'tipo_confirmado': 'normal',
+        }, token, status=403)
+        confirmed = self.request('PUT', f'{root}/clasificacion/revision', {
+            'version': proposal['version'], 'tipo_confirmado': 'normal',
+        }, coordinator)
+        self.assertEqual(confirmed['tipo_confirmado'], 'normal')
+        route = self.request('GET', f'{root}/ruta', token=token)
+        self.assertEqual(len(route['pasos']), 15)
+        self.assertIn('N1', [step['paso_clave'] for step in route['pasos']])
+        self.assertIn('F8', [step['paso_clave'] for step in route['pasos']])
+        folder = self.request('GET', root, token=token)['expediente']
+        self.request('PUT', f'{root}/etapa', {
+            'version': folder['version'], 'etapa': 'en_validacion_tecnologica',
+            'motivo': 'Clasificación no tecnológica.',
+        }, coordinator, status=409)
+        referral_attention = self.request('POST', f'{root}/atenciones/{uuid4()}', {
+            'version': folder['version'],
+            'fecha': day.isoformat(),
+            'tipo': 'canalizacion',
+            'actividad': 'Solicitar orientación especializada.',
+            'responsable_id': owner['id'],
+            'fecha_revision': (day + timedelta(days=14)).isoformat(),
+            'siguiente_accion': 'Regresar con el resultado de la consulta.',
+            'evidencia_esperada': 'Acuse o minuta de la consulta.',
+        }, coordinator)
+        referral_id = str(uuid4())
+        referral_payload = {
+            'version': 0,
+            'atencion_id': referral_attention['id'],
+            'destino': 'Centro de apoyo de prueba',
+            'motivo': 'Requiere orientación de propiedad intelectual.',
+            'tipo_necesidad': 'propiedad intelectual',
+            'fecha': day.isoformat(),
+            'fecha_objetivo': (day + timedelta(days=14)).isoformat(),
+            'informacion_requerida': 'Descripción técnica y material de apoyo.',
+            'resultado_esperado': 'Dictamen de siguientes pasos.',
+            'siguiente_accion': 'Registrar la respuesta en la bitácora.',
+        }
+        referral = self.request('PUT', f'{root}/canalizaciones/{referral_id}', referral_payload, coordinator)
+        self.assertEqual(referral['estado'], 'abierta')
+        self.request('PUT', f'{root}/canalizaciones/{referral_id}', {
+            **referral_payload,
+            'version': referral['version'],
+            'estado': 'cerrada',
+            'resultado': 'La institución recibirá el caso para valoración.',
+        }, coordinator)
+        self.assertEqual(
+            self.request('GET', root, token=token)['expediente']['etapa'],
+            'revision_economica',
+        )
+
+        first = next(step for step in route['pasos'] if step['paso_clave'] == 'N1')
+        submitted = self.request('PUT', f"{root}/ruta/{first['paso_clave']}", {
+            'version': first['version'],
+            'estado': 'en_revision',
+            'evidencia_texto': 'Prueba documentada para revisión.',
+        }, token)
+        self.request('PUT', f'{root}/etapa', {
+            'version': self.request('GET', root, token=token)['expediente']['version'],
+            'etapa': 'en_formalizacion',
+            'motivo': 'Intento antes de completar la ruta',
+        }, coordinator, status=409)
+        for stage in ('en_desarrollo', 'en_validacion'):
+            folder = self.request('GET', root, token=token)['expediente']
+            self.request('PUT', f'{root}/etapa', {
+                'version': folder['version'], 'etapa': stage, 'motivo': 'Avance de prueba.',
+            }, coordinator)
+        folder = self.request('GET', root, token=token)['expediente']
+        self.request('PUT', f'{root}/etapa', {
+            'version': folder['version'], 'etapa': 'en_formalizacion',
+            'motivo': 'No omitir la ruta obligatoria.',
+        }, coordinator, status=409)
+
+        for step in self.request('GET', f'{root}/ruta', token=token)['pasos']:
+            version = submitted['version'] if step['paso_clave'] == 'N1' else step['version']
+            self.request('PUT', f"{root}/ruta/{step['paso_clave']}", {
+                'version': version,
+                'estado': 'completado',
+                'evidencia_texto': f"Evidencia verificada para {step['paso_clave']}.",
+            }, coordinator)
+        folder = self.request('GET', root, token=token)['expediente']
+        self.request('PUT', f'{root}/etapa', {
+            'version': folder['version'], 'etapa': 'en_formalizacion',
+            'motivo': 'Ruta obligatoria completada.',
+        }, coordinator)
+        folder = self.request('GET', root, token=token)['expediente']
+        self.request('PUT', f'{root}/etapa', {
+            'version': folder['version'], 'etapa': 'en_operacion',
+            'motivo': 'Formalización común completada.',
+        }, coordinator)
+
+        folder = self.request('GET', root, token=token)['expediente']
+        task = self.request('POST', f'{root}/tareas/{uuid4()}', {
+            'version': folder['version'],
+            'titulo': 'Presentar resultados de validación',
+            'descripcion': 'Entregar evidencia al asesor.',
+            'responsable_id': owner['id'],
+            'fecha_objetivo': (day + timedelta(days=5)).isoformat(),
+            'evidencia_esperada': 'Informe firmado',
+            'obligatoria': True,
+            'atencion_id': None,
+        }, coordinator, status=201)
+        evidence = self.request('POST', f"/portal/incubadora/tareas/{task['id']}/evidencias/{uuid4()}", {
+            'nota': 'Resultados anexados al expediente.',
+        }, token, status=201)
+        self.request('PUT', f"/portal/incubadora/evidencias/{evidence['id']}/revision", {
+            'version': evidence['version'], 'estado': 'aprobada',
+        }, token, status=403)
+        approved = self.request('PUT', f"/portal/incubadora/evidencias/{evidence['id']}/revision", {
+            'version': evidence['version'], 'estado': 'aprobada',
+        }, coordinator)
+        self.assertEqual(approved['estado'], 'aprobada')
+
+        self.request('GET', '/portal/incubadora/dashboard?vista=todos', token=token, status=403)
+        dashboard = self.request('GET', '/portal/incubadora/dashboard?vista=todos', token=coordinator)
+        self.assertIn(project_id, [item['proyecto_id'] for item in dashboard['items']])
+        report = self.request('GET', '/portal/incubadora/reportes', token=coordinator)
+        self.assertGreaterEqual(report['tareas'].get('completada', 0), 1)
+        self.request('GET', '/portal/incubadora/rutas/catalogo', token=token, status=403)
+        self.assertEqual(len(self.request('GET', '/portal/incubadora/rutas/catalogo', token=coordinator)), 25)
+        notifications = self.request('GET', '/portal/incubadora/notificaciones?solo_no_leidas=true', token=token)
+        self.assertTrue(any(item['tipo'] == 'tarea_asignada' for item in notifications['items']))
+        notice = next(item for item in notifications['items'] if item['tipo'] == 'tarea_asignada')
+        self.request('PUT', f"/portal/incubadora/notificaciones/{notice['id']}", {'leida': True}, token)
+        self.request('PUT', f"/portal/incubadora/notificaciones/{notice['id']}", {'leida': True}, other, status=404)
+        pdf = self.request('GET', f'{root}/resumen.pdf', token=token, binary=True)
+        self.assertTrue(pdf.startswith(b'%PDF-'))
+        self.request('GET', f'{root}/resumen.pdf', token=other, status=403)
+
+        technology_id = str(uuid4())
+        technology_project = {
+            'nombre': 'Proyecto tecnológico de prueba',
+            'descripcion': 'Prueba de clasificación tecnológica.',
+            'producto_servicio': 'Prototipo conectado',
+            'fecha': day.isoformat(),
+        }
+        technology_registration = self.initial_form(token, technology_project)
+        self.request('PUT', f'/portal/projects/{technology_id}', {
+            **technology_project, 'registro_id': technology_registration,
+        }, token)
+        technology_root = f'/portal/incubadora/proyectos/{technology_id}'
+        self.request('POST', f'{technology_root}/calculadora', {
+            'version': 0, 'inversion_inicial': 0, 'costos_fijos': 10,
+            'costo_variable_unitario': 1, 'precio_venta': 3,
+            'unidades_estimadas': 100, 'observaciones': '',
+        }, token, status=201)
+        technology_proposal = self.request('PUT', f'{technology_root}/clasificacion', {
+            'version': 0, 'tipo_solicitado': 'base_tecnologica',
+        }, token)
+        self.request('PUT', f'{technology_root}/clasificacion/revision', {
+            'version': technology_proposal['version'],
+            'tipo_confirmado': 'base_tecnologica',
+        }, coordinator)
+        technology_route = self.request('GET', f'{technology_root}/ruta', token=token)
+        technology_keys = [step['paso_clave'] for step in technology_route['pasos']]
+        self.assertEqual(len(technology_keys), 18)
+        self.assertIn('T1', technology_keys)
+        self.assertNotIn('N1', technology_keys)
+        technology_folder = self.request('GET', technology_root, token=token)['expediente']
+        self.request('PUT', f'{technology_root}/etapa', {
+            'version': technology_folder['version'],
+            'etapa': 'en_validacion_tecnologica',
+            'motivo': 'Ruta tecnológica confirmada.',
+        }, coordinator)
 
     def test_surveys_types_duplicates_freeze_privacy_and_results(self):
         from app.modules.compartido.services import today

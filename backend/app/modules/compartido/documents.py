@@ -18,15 +18,14 @@ router = APIRouter(prefix="/portal", tags=["documentos"])
 
 
 def create_document(db, project, user, name, content, media_type, previous=None):
-    stored = store_bytes(db, content, media_type, f"projects/{project.id}")
     doc = Documento(id=uuid4(), proyecto_id=project.id, subido_por_id=user.id,
-                    nombre=name, tipo=media_type, bucket=stored["bucket"], clave_archivo=stored["key"],
-                    contenido=stored["content"], estatus="Pendiente", observaciones="", vigente=True,
+                    nombre=name, tipo=media_type, bucket="postgresql", clave_archivo=str(uuid4()),
+                    estatus="Pendiente", observaciones="", vigente=True,
                     reemplaza_id=previous.id if previous else None,
                     historial=[registration_event(user, None, "Pendiente", "Corrección enviada." if previous else "Documento enviado.")])
+    store_bytes(db, doc, content)
     if previous:
         previous.vigente = False
-    db.add(doc)
     return doc
 
 

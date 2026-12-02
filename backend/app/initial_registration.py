@@ -119,31 +119,64 @@ def validate_data(data, complete=False, administrative=False, participant_data=N
     return {key: clean[key] for key in data} if administrative else clean
 
 
+def decode_annex(item):
+    if not isinstance(item, dict):
+        invalid("Anexo no válido.")
+    name, raw = item.get("name"), item.get("data")
+    validate_filename(name)
+    if not isinstance(raw, str) or len(raw) > 3_000_000:
+        invalid("Anexo no válido. Máximo 2 MB por archivo.")
+    try:
+        content = base64.b64decode(raw.split(",")[-1], validate=True)
+    except (ValueError, binascii.Error):
+        invalid("No se pudo leer el anexo.")
+    extension = name.lower().rsplit(".", 1)[-1]
+    types = {
+        "pdf": (b"%PDF-", "application/pdf"),
+        "png": (b"\x89PNG\r\n\x1a\n", "image/png"),
+        "jpg": (b"\xff\xd8\xff", "image/jpeg"),
+        "jpeg": (b"\xff\xd8\xff", "image/jpeg"),
+    }
+    if extension not in types or not content.startswith(types[extension][0]) or not 0 < len(content) <= 2 * 1024 * 1024:
+        invalid("Adjunta un PDF, PNG o JPG válido de hasta 2 MB.")
+    validate_annex(extension, content)
+    return content, types[extension][1]
+
+
 def merge_files(data, existing, changes, complete=False):
     allowed = {f"{person}.{doc['key']}" for person in participants(data) for doc in SPEC["documents"]}
-    result = {key: value for key, value in existing.items() if key in allowed}
+    result, contents = {}, {}
+    for key, item in existing.items():
+        if key not in allowed:
+            continue
+        if not isinstance(item, dict):
+            invalid("Anexo histórico no válido.")
+        if "data" in item:
+            content, media_type = decode_annex(item)
+            result[key] = {"name": item["name"], "tipo": media_type, "size": len(content)}
+            contents[key] = {"name": item["name"], "tipo": media_type, "content": content}
+        else:
+            if not isinstance(item.get("name"), str):
+                invalid("Anexo histórico no válido.")
+            result[key] = {field: item[field] for field in ("name", "tipo", "size") if field in item}
     for key, item in changes.items():
         if key not in allowed:
             invalid("Anexo no reconocido.")
         if item is None:
             result.pop(key, None)
+            contents.pop(key, None)
             continue
-        name, raw = item.get("name"), item.get("data")
-        validate_filename(name)
-        if not isinstance(name, str) or not 1 <= len(name) <= 240 or not isinstance(raw, str) or len(raw) > 3_000_000:
-            invalid("Anexo no válido. Máximo 2 MB por archivo.")
-        try:
-            content = base64.b64decode(raw.split(",")[-1], validate=True)
-        except (ValueError, binascii.Error):
-            invalid("No se pudo leer el anexo.")
-        extension = name.lower().rsplit(".", 1)[-1]
-        types = {"pdf": (b"%PDF-", "application/pdf"), "png": (b"\x89PNG\r\n\x1a\n", "image/png"), "jpg": (b"\xff\xd8\xff", "image/jpeg"), "jpeg": (b"\xff\xd8\xff", "image/jpeg")}
-        if extension not in types or not content.startswith(types[extension][0]) or not 0 < len(content) <= 2 * 1024 * 1024:
-            invalid("Adjunta un PDF, PNG o JPG válido de hasta 2 MB.")
-        validate_annex(extension, content)
-        result[key] = dict(name=name, data=base64.b64encode(content).decode(), tipo=types[extension][1], size=len(content))
-    if sum(item.get("size", len(item.get("data", "")) * 3 // 4) for item in result.values()) > 20 * 1024 * 1024:
+        if not isinstance(item, dict):
+            invalid("Anexo no válido.")
+        if "data" not in item:
+            if key not in result:
+                invalid("El anexo no está disponible para conservar.")
+            continue
+        content, media_type = decode_annex(item)
+        result[key] = {"name": item["name"], "tipo": media_type, "size": len(content)}
+        contents[key] = {"name": item["name"], "tipo": media_type, "content": content}
+    if sum(item.get("size", 0) for item in result.values()) > 20 * 1024 * 1024:
         invalid("Los anexos del registro no deben superar 20 MB en conjunto.")
     if complete and allowed - result.keys():
         invalid("Adjunta los requisitos de ingreso del responsable y de cada socio.")
-    return result
+    return result, contents

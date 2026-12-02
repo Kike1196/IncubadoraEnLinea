@@ -24,6 +24,7 @@ from app.models import (
     Solicitud,
     Innovacion,
     RegistroInicial,
+    RegistroInicialAnexo,
 )
 from app.schemas.portal import (
     ProjectInput,
@@ -64,7 +65,7 @@ def today():
 
 
 def has_started(day, hour):
-    """All portal schedules use the institution's time zone, including AWS."""
+    """All portal schedules use the institution's time zone."""
     return datetime.combine(day, hour, ZoneInfo("America/Mexico_City")) <= datetime.now(ZoneInfo("America/Mexico_City"))
 
 
@@ -166,7 +167,10 @@ def completed_registration(db, owner, key):
     if registration.estatus != "Aprobado":
         fail("Coordinación debe revisar y aprobar el registro antes de crear el proyecto.", 422)
     validate_data(registration.datos, True)
-    merge_files(registration.datos, registration.archivos, {}, True)
+    annexes = db.scalars(select(RegistroInicialAnexo).where(RegistroInicialAnexo.registro_id == key))
+    files = dict(registration.archivos or {})
+    files.update({item.requisito: {"name": item.nombre, "tipo": item.tipo, "size": item.tamano} for item in annexes})
+    merge_files(registration.datos, files, {}, True)
     return registration
 
 

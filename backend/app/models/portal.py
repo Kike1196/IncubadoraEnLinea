@@ -1,7 +1,8 @@
 """Entidades persistentes de los módulos del portal."""
 import uuid
-from sqlalchemy import Column, String, Integer, Date, Time, Numeric, ForeignKey, UniqueConstraint, JSON, Boolean, DateTime, CheckConstraint, Index, func, column, text
+from sqlalchemy import Column, String, Integer, Date, Time, Numeric, ForeignKey, UniqueConstraint, JSON, Boolean, DateTime, CheckConstraint, Index, LargeBinary, func, column, text
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import deferred
 from app.database import Base
 
 
@@ -112,3 +113,19 @@ class RegistroInicial(Identified, Base):
     estatus = Column(String, nullable=False, default="Borrador")
     observaciones = Column(String, nullable=False, default="", server_default="")
     historial = Column(JSON, nullable=False, default=list, server_default="[]")
+
+
+class RegistroInicialAnexo(Identified, Base):
+    __tablename__ = "anexos_registro_inicial"
+    __table_args__ = (
+        UniqueConstraint("registro_id", "requisito", name="uq_anexo_registro_requisito"),
+        CheckConstraint("tamano BETWEEN 1 AND 2097152", name="ck_anexo_registro_tamano"),
+        CheckConstraint("tipo IN ('application/pdf', 'image/png', 'image/jpeg')", name="ck_anexo_registro_tipo"),
+    )
+    registro_id = Column(UUID(as_uuid=True), ForeignKey("registros_iniciales.id", ondelete="CASCADE"), nullable=False)
+    requisito = Column(String(160), nullable=False)
+    nombre = Column(String(240), nullable=False)
+    tipo = Column(String(160), nullable=False)
+    tamano = Column(Integer, nullable=False)
+    contenido = deferred(Column(LargeBinary, nullable=False))
+    creado_en = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

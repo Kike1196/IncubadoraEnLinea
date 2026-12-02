@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: incubadora-en-linea
+    runtime: docker
+    dockerfilePath: ./Dockerfile.production
+    dockerContext: .
+    healthCheckPath: /health
+    preDeployCommand: python production_start.py migrate
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

@@ -12,6 +12,7 @@ ver [gestion del boletin](boletin.md).
 | Eventos e inscripciones | Catalogo, alta, edicion, desactivacion, reserva gratuita y cancelacion | HTTP; concurrencia por el ultimo lugar, permisos, precio y cupo |
 | Tutorias | Disponibilidad propia, reserva, cancelacion, conclusion e historial | HTTP; bloqueo de solapamientos, horarios vencidos y coordinadores no disponibles |
 | Seguimiento | Proyectos, integrantes, avances, tareas, estatus y comentarios | HTTP; aislamiento entre proyectos y persistencia |
+| Ruta emprendedora | Calculadora económica versionada, clasificación revisable, rutas por tipo, etapas, tareas y evidencias, canalizaciones, dashboard e informes | HTTP; permisos por propietario, asesor asignado y coordinación; concurrencia por versión |
 | Registros y solicitudes | Borrador, anexos, revision, correcciones, aprobacion y conversion de externo a emprendedor | HTTP; descarga Word y permisos de revision |
 | Reportes | Proyectos, emprendedores, avances, estadisticas y exportacion CSV | Datos de la API y renderizado; cuenta integrantes y especialidades fuera del catalogo inicial |
 | Pagos | Consulta de movimientos y comprobantes de prueba | Pruebas locales de pago simulado y reembolso; los cobros reales siguen deshabilitados |
@@ -52,40 +53,36 @@ un proveedor, validar su notificacion de pago y conciliacion antes de habilitar 
   descargas; no puede invalidar copias descargadas previamente.
 - Una inscripción con asistencia confirmada no se cancela ni elimina. Primero
   coordinación debe corregir la asistencia si fue registrada por error.
+- La ruta emprendedora conserva el diagnóstico y su historial de versiones. La
+  clasificación requiere revisión de coordinación antes de generar la ruta
+  correspondiente; los pasos comunes se agregan a la ruta específica.
+- Las tareas asignadas registran fecha objetivo y evidencia esperada. El
+  responsable adjunta evidencia, y coordinación o el asesor autorizado la
+  revisa; el cierre del proyecto respeta los pasos obligatorios pendientes.
+- Los cambios de etapa requieren motivo y control de versión. Las rutas de
+  formalización, pausa y reactivación conservan el historial del expediente.
+- Las canalizaciones tienen ciclo de vida, responsable y seguimiento. Las
+  notificaciones se guardan en el portal y se marcan como leídas ahí. Los avisos
+  prioritarios aparecen agrupados en una ventana modal una vez por sesión; al
+  cerrar, siguen pendientes en la sección de notificaciones. No se envían
+  correos ni notificaciones push automáticamente.
+- El dashboard y los informes respetan el alcance de acceso del usuario. La
+  descarga de informes PDF requiere autorización de coordinación.
 
 ## Verificacion reproducible
 
 ```powershell
+docker compose up --build
 docker compose exec -T backend python -m unittest discover -s tests -v
 docker compose exec -T frontend npm test
 docker compose exec -T frontend npm run build
 ```
 
-Las pruebas HTTP crean y eliminan una base PostgreSQL temporal. No requieren
-credenciales de usuarios reales ni modifican la base de desarrollo.
+La tarea Compose `migrate` aplica el esquema antes de iniciar la API. Las pruebas
+HTTP crean y eliminan bases PostgreSQL temporales; deben ejecutarse únicamente
+contra una instancia local desechable con permiso `CREATE DATABASE`, nunca contra
+Neon de producción.
 
-La verificación local del 6 de octubre de 2026 incluye 21 pruebas de backend,
-pruebas de horarios, borradores y teléfonos, 53 páginas y 49 enlaces de interfaz,
-controles de propuestas y asistencia, y compilación de producción. Las constancias
-PDF se renderizan y revisan con nombres normales, largos y caracteres especiales.
-La imagen final de producción también pasó las 21 pruebas de backend. La
-validación de estos cambios en AWS pasó el 6 de octubre de 2026 mediante
-`./scripts/verify-aws.ps1 -PortalFlow`: RDS con TLS, identidad del rol ECS,
-S3 cifrado, flujos del portal, Innovación, asistencia y constancias privadas.
-La revisión interactiva en navegador sigue pendiente; la conexión al navegador
-falló durante la sesión de implementación. Las comprobaciones de interfaz son
-de renderizado y HTTP, no de interacción con clics en un navegador.
-
-Antes de ejecutar esta versión en un entorno existente, instalar las dependencias
-actualizadas del backend y ejecutar `alembic upgrade head`. La migración
-`073dc19b5210` añade los campos de asistencia y conserva las inscripciones previas
-sin asistencia confirmada. En Docker, reconstruir backend incorpora ReportLab.
-
-Para comprobar el despliegue, `./scripts/verify-aws.ps1 -PortalFlow` prueba por HTTPS
-cuentas temporales, registro, documentos privados, avances, tareas, eventos
-gratuitos, cupos, cancelaciones, tutorias y el ciclo de rechazo, correccion y
-admision de una solicitud externa. Incluye el ciclo de revisión y correcciones
-de Innovación, el avance de etapas, asistencia y constancias PDF con permisos.
-También comprueba TLS con RDS, la identidad ECS y cifrado AES256 en S3, y que el
-servidor rechace pagos simulados en AWS. Limpia sus registros SQL y borra logicamente sus objetos S3;
-el versionado puede conservar versiones anteriores. Ejecutar deliberadamente.
+Los informes de Fase A–F y los resultados de despliegues de octubre de 2026 son
+registros históricos de la infraestructura anterior. No prueban el despliegue
+Render + Neon ni la versión actual. El antiguo verificador de AWS fue retirado.

@@ -1,11 +1,9 @@
 
 from sqlalchemy import select
-import base64
 import json
 from pathlib import Path
-from app.config import settings
-from app.document_storage import store_bytes
-from app.models import Usuario, RolUsuario, Proyecto, Horario, Tutoria, Solicitud, Innovacion
+from app.document_storage import store_bytes, delete_bytes
+from app.models import Usuario, RolUsuario, Proyecto, Horario, Tutoria, Solicitud, Innovacion, RegistroInicialAnexo
 from app.initial_registration import validate_data, merge_files
 from app.modules.compartido.registration_metadata import registration_metadata
 from app.modules.compartido.services import (
@@ -39,20 +37,40 @@ def save_initial_registrations(db, user, key, values, row, payload, new, collect
             fail("La revisión y autorización corresponden a coordinación.", 403)
         complete = values["estatus"] == "Pendiente"
         datos = validate_data({**values["datos"], **registration_metadata(db, row)}, complete)
-        archivos = merge_files(datos, row.archivos if row else {}, values["archivos"], complete)
-        if settings.document_storage == "s3":
-            # Existing local annexes migrate on the next successful applicant save.
-            for file_key, item in archivos.items():
-                if "data" in item:
-                    content = base64.b64decode(item["data"])
-                    stored = store_bytes(db, content, item["tipo"], f"registrations/{key}")
-                    archivos[file_key] = {k: v for k, v in item.items() if k != "data"}
-                    archivos[file_key].update(bucket=stored["bucket"], key=stored["key"], size=len(content))
+        existing_rows = list(db.scalars(
+            select(RegistroInicialAnexo)
+            .where(RegistroInicialAnexo.registro_id == key)
+            .with_for_update()
+        ))
+        existing_by_key = {item.requisito: item for item in existing_rows}
+        existing = dict(row.archivos or {}) if row else {}
+        existing.update({
+            item.requisito: {"name": item.nombre, "tipo": item.tipo, "size": item.tamano}
+            for item in existing_rows
+        })
+        archivos, contents = merge_files(datos, existing, values["archivos"], complete)
+
+        for file_key, item in existing_by_key.items():
+            if file_key not in archivos or file_key in contents:
+                delete_bytes(db, item)
+        if any(file_key in contents for file_key in existing_by_key):
+            db.flush()
+        for file_key, item in contents.items():
+            annex = RegistroInicialAnexo(
+                registro_id=key, requisito=file_key, nombre=item["name"],
+                tipo=item["tipo"], tamano=len(item["content"]),
+            )
+            store_bytes(db, annex, item["content"])
+
+        legacy_files = {
+            file_key: item for file_key, item in (row.archivos or {}).items()
+            if file_key in archivos and file_key not in existing_by_key and "data" not in item
+        } if row else {}
         next_status = "Pendiente" if complete else row.estatus if row else "Borrador"
         trail = list(row.historial or []) if row else []
         if not row or next_status != row.estatus:
             trail.append(registration_event(user, row.estatus if row else None, next_status, "Registro enviado a coordinación." if complete else "Borrador creado."))
-        values = {"user": user.id, "datos": datos, "archivos": archivos, "estatus": next_status, "historial": trail}
+        values = {"user": user.id, "datos": datos, "archivos": legacy_files, "estatus": next_status, "historial": trail}
 
     return row, values
 

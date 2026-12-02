@@ -9,6 +9,7 @@ from alembic import context
 from app.config import settings
 # 2. Importar el Base y tus modelos para que Alembic los pueda leer
 from app.database import Base
+from app.database_url import normalized_database_url
 import app.models  # noqa: F401 — registra todos los modelos
 
 config = context.config
@@ -20,7 +21,8 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 # 4. Inyectar dinámicamente la URL de tu base de datos desde el config.py
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+database_url = normalized_database_url(settings.database_url).render_as_string(hide_password=False)
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")

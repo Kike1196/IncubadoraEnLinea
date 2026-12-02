@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 from urllib.parse import urlsplit
@@ -19,6 +20,8 @@ class ConfiguracionInput(VersionInput):
     dias_inactividad: StrictInt | None = Field(default=None, ge=1, le=3650)
     aviso_privacidad: str = Field(default='', max_length=20000)
     aviso_aprobado: StrictBool = False
+    umbral_margen: Decimal = Field(default=Decimal('10'), ge=0, le=100, max_digits=5, decimal_places=2)
+    recuperacion_meses_max: StrictInt = Field(default=36, ge=1, le=600)
 
     @model_validator(mode='after')
     def approved(self):
@@ -131,6 +134,7 @@ class AtencionInput(EvidenciaInput):
     actividad: Description
     responsable_id: UUID
     fecha_revision: date
+    evidencia_esperada: str = Field(default='', max_length=1000)
     resultado: str = Field(default='', max_length=3000)
     siguiente_accion: str = Field(default='', max_length=3000)
 
@@ -143,6 +147,8 @@ class AtencionInput(EvidenciaInput):
     def dates(self):
         if self.fecha_revision < self.fecha:
             raise ValueError('La fecha de revisión debe ser igual o posterior a la atención.')
+        if self.tipo != 'cierre' and (not self.siguiente_accion.strip() or not self.evidencia_esperada.strip()):
+            raise ValueError('Toda atención debe acordar una siguiente acción y la evidencia esperada.')
         return self
 
 

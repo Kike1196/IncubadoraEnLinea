@@ -65,14 +65,13 @@ def save_call(key: UUID, payload: ConvocatoriaInput, db: Session = Depends(get_d
     return convocatoria_view(db, row, True)
 
 
-def uploaded_file(db, file, namespace):
+def uploaded_file(file):
     try:
         content = file.file.read(MAX_DOCUMENT_BYTES + 1)
     finally:
         file.file.close()
     mime = validate_document(file.filename, content)
-    stored = store_bytes(db, content, mime, namespace)
-    return dict(nombre=file.filename, mime=mime, bucket=stored['bucket'], clave=stored['key'], contenido=stored['content'])
+    return dict(nombre=file.filename, mime=mime, contenido=content)
 
 
 @router.post('/convocatorias/{key}/archivos', status_code=201)
@@ -85,12 +84,13 @@ def call_upload(key: UUID, file: UploadFile = File(...), tipo: Literal['convocat
     row = record(db, ConvocatoriaInnovaTec, key, lock=True)
     if tipo == 'manual' and not version_manual.strip():
         fail("Indica la versión del manual.", 422)
-    values = uploaded_file(db, file, f'innovatec/convocatorias/{key}')
+    values = uploaded_file(file)
     if tipo != 'anexo':
         for previous in db.scalars(select(ArchivoConvocatoriaInnovaTec).where(ArchivoConvocatoriaInnovaTec.convocatoria_id == key, ArchivoConvocatoriaInnovaTec.tipo == tipo, ArchivoConvocatoriaInnovaTec.vigente)):
             previous.vigente = False
-    doc = ArchivoConvocatoriaInnovaTec(id=uuid4(), convocatoria_id=key, tipo=tipo, version_manual=version_manual.strip(), **values)
-    db.add(doc)
+    content = values.pop("contenido")
+    doc = ArchivoConvocatoriaInnovaTec(id=uuid4(), convocatoria_id=key, tipo=tipo, version_manual=version_manual.strip(), bucket="postgresql", clave=str(uuid4()), **values)
+    store_bytes(db, doc, content)
     if tipo == 'manual':
         row.datos = {**row.datos, 'version_manual': version_manual.strip()}
     audit(row, user, 'archivo_convocatoria', archivo_id=str(doc.id), tipo=tipo, version_manual=version_manual.strip())
@@ -104,14 +104,14 @@ def public_file(key: UUID, db: Session = Depends(get_db)):
     call = record(db, ConvocatoriaInnovaTec, doc.convocatoria_id)
     if not call.publicada or not doc.vigente:
         fail("Archivo no publicado.", 404)
-    return download_response(read_bytes(doc.bucket, doc.clave, doc.contenido), doc.mime, doc.nombre)
+    return download_response(read_bytes(doc), doc.mime, doc.nombre)
 
 
 @router.get('/archivos/{key}')
 def private_call_file(key: UUID, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
     require_admin(user)
     doc = record(db, ArchivoConvocatoriaInnovaTec, key)
-    return download_response(read_bytes(doc.bucket, doc.clave, doc.contenido), doc.mime, doc.nombre)
+    return download_response(read_bytes(doc), doc.mime, doc.nombre)
 
 
 def roster(db, team, members):
@@ -279,12 +279,13 @@ def upload_document(key: UUID, requisito: str = Form(..., max_length=160), file:
     previous = db.scalar(select(DocumentoInnovaTec).where(DocumentoInnovaTec.equipo_id == key, DocumentoInnovaTec.requisito == requisito, DocumentoInnovaTec.vigente))
     if previous and previous.estado != 'observado':
         fail("Solo puedes reemplazar documentos con observaciones.", 409)
-    values = uploaded_file(db, file, f'innovatec/equipos/{key}')
+    values = uploaded_file(file)
     if previous:
         previous.vigente = False
         db.flush()
-    doc = DocumentoInnovaTec(id=uuid4(), equipo_id=key, requisito=requisito, estado='recibido', vigente=True, comentarios='', **values)
-    db.add(doc)
+    content = values.pop("contenido")
+    doc = DocumentoInnovaTec(id=uuid4(), equipo_id=key, requisito=requisito, estado='recibido', vigente=True, comentarios='', bucket="postgresql", clave=str(uuid4()), **values)
+    store_bytes(db, doc, content)
     audit(team, user, 'documento', documento_id=str(doc.id), requisito=requisito, reemplaza=str(previous.id) if previous else None)
     db.commit()
     return team_view(db, team, source, True)
@@ -294,7 +295,7 @@ def upload_document(key: UUID, requisito: str = Form(..., max_length=160), file:
 def download_document(key: UUID, db: Session = Depends(get_db), user: Usuario = Depends(get_current_user)):
     doc = record(db, DocumentoInnovaTec, key)
     team_access(db, user, doc.equipo_id, lock=False)
-    return download_response(read_bytes(doc.bucket, doc.clave, doc.contenido), doc.mime, doc.nombre)
+    return download_response(read_bytes(doc), doc.mime, doc.nombre)
 
 
 @router.post('/documentos/{key}/revision')

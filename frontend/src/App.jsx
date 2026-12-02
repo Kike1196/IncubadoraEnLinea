@@ -37,6 +37,7 @@ const Dossier = lazyPage(() => import('./modules/incubadora/Incubation.jsx'), 'D
 const Followups = lazyPage(() => import('./modules/incubadora/Incubation.jsx'), 'Followups');
 const Indicators = lazyPage(() => import('./modules/incubadora/Incubation.jsx'), 'Indicators');
 const CatalogAdmin = lazyPage(() => import('./modules/incubadora/Incubation.jsx'), 'CatalogAdmin');
+const IncubationDashboard = lazyPage(() => import('./modules/incubadora/Workflow.jsx'), 'IncubationDashboard');
 const PublicSurveys = lazyPage(() => import('./modules/encuestas/Surveys.jsx'), 'PublicSurveys');
 const SurveyAdmin = lazyPage(() => import('./modules/encuestas/Surveys.jsx'), 'SurveyAdmin');
 
@@ -92,6 +93,7 @@ function portalRoutes(role, preview) {
     {role === 'admin' && <Route path="encuestas" element={<SurveyAdmin />} />}
     {role === 'admin' && <Route path="encuestas/resultados" element={<SurveyAdmin results />} />}
     {role === 'admin' && ['semana', 'vencidos', 'inactivos'].map(view => <Route key={view} path={`seguimiento/${view}`} element={<Followups view={view} />} />)}
+    {role === 'admin' && <Route path="seguimiento/ruta" element={<IncubationDashboard />} />}
     {role === 'admin' && [
       ['difusion', 'piezas'], ['difusion/visitas', 'visitas'], ['difusion/plantillas', 'plantillas'], ['difusion/preguntas', 'preguntas'], ['eventos/fichas', 'fichas'],
     ].map(([path, collection]) => <Route key={path} path={path} element={<OutreachAdmin key={collection} collection={collection} />} />)}

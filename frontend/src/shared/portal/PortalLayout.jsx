@@ -9,6 +9,7 @@ import { studentNavigation } from "../../modules/estudiantes/navigation";
 import { externalNavigation } from "../../modules/externos/navigation";
 import Navigation from "../design/Navigation.jsx";
 import InstitutionalFooter from "../InstitutionalFooter.jsx";
+import IncubationNotificationAlerts from "./IncubationNotificationAlerts.jsx";
 import { demoPeople, roleNames, rolePaths } from "./data.js";
 import { usePortal } from "./PortalContext.jsx";
 
@@ -85,6 +86,7 @@ export default function PortalLayout({
             ["reportes/indicadores", "Indicadores"],
           ],
           seguimiento: [
+            ["seguimiento/ruta", "Dashboard de ruta emprendedora"],
             ["seguimiento/semana", "Seguimientos de la semana"],
             ["seguimiento/vencidos", "Seguimientos vencidos"],
             ["seguimiento/inactivos", "Inactivos"],
@@ -249,6 +251,7 @@ export default function PortalLayout({
           </fieldset>
         )}
       </main>
+      <IncubationNotificationAlerts preview={preview} />
       <InstitutionalFooter navigation={false} />
     </div>
   );

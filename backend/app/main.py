@@ -11,12 +11,14 @@ from app.modules.compartido import newsletter
 from app.modules.compartido import editorial_media
 from app.modules.innovacion import routes as innovatec
 from app.modules.incubadora import routes as incubation
+from app.modules.incubadora import workflow as incubation_workflow
 from app.modules.encuestas import routes as surveys
 from app.modules.difusion import routes as outreach
 from app.modules.gobierno import routes as governance
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from app.database import engine
 import logging
 from fastapi.exceptions import RequestValidationError
 from app.request_safety import BodyLimitMiddleware
@@ -39,6 +41,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(incubation.router)
+app.include_router(incubation_workflow.router)
 app.include_router(surveys.router)
 app.include_router(outreach.router)
 app.include_router(governance.router)
@@ -76,12 +79,6 @@ async def response_headers(request, call_next):
     return response
 
 
-@app.exception_handler(BotoCoreError)
-@app.exception_handler(ClientError)
-async def storage_error(request, exc):
-    return JSONResponse(status_code=503, content={"detail": "El almacenamiento de documentos no está disponible. Inténtalo de nuevo."})
-
-
 @app.exception_handler(IntegrityError)
 async def integrity_error(request, exc):
     return JSONResponse(status_code=409, content={"detail": "El registro ya existe o tiene datos asociados. Actualiza la página e inténtalo de nuevo."})
@@ -89,4 +86,6 @@ async def integrity_error(request, exc):
 
 @app.get("/health")
 def health():
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
     return {"status": "ok"}

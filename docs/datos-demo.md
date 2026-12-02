@@ -29,7 +29,7 @@ En una base migrada sin estos datos se agregan 7 usuarios, 4 proyectos, 8 integr
 4 documentos, 8 entradas de historial, 4 tareas, 4 avances, 2 eventos y 2 horarios
 (43 registros). Los eventos y horarios nuevos se programan a partir de la fecha
 de carga; los existentes se conservan sin cambiar sus fechas.
-Los documentos son únicamente metadatos ficticios: no existen archivos en S3.
+Los documentos son únicamente metadatos ficticios y no contienen bytes.
 
 ## Qué puedes probar actualmente
 
@@ -70,7 +70,7 @@ SELECT p.nombre, h.estatus_anterior, h.estatus_nuevo, h.comentario, h.creado_en
 FROM historial_estatus h JOIN proyectos p ON p.id = h.proyecto_id
 WHERE p.nombre LIKE '% Demo' ORDER BY p.nombre, h.creado_en;
 
-SELECT p.nombre AS proyecto, d.nombre AS documento, d.bucket, d.clave_archivo
+SELECT p.nombre AS proyecto, d.nombre AS documento, octet_length(d.contenido) AS bytes
 FROM documentos d JOIN proyectos p ON p.id = d.proyecto_id
-WHERE d.bucket = 'incubadora-demo-sin-archivos';
+WHERE d.contenido IS NULL;
 ```
